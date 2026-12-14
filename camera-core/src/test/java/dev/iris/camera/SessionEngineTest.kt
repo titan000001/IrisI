@@ -28,7 +28,7 @@ class SessionEngineTest {
         val closed = mutableListOf<String>()
         var owners = 0
         var maxOwners = 0
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, report ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, _, _, _, report ->
             opened += route.cameraId
             maxOwners = maxOf(maxOwners, ++owners)
             try {
@@ -66,7 +66,7 @@ class SessionEngineTest {
 
     @Test fun staleDetachAndLateFrameCannotReplaceNewSurface() = runTest {
         val callbacks = mutableMapOf<String, (CameraTelemetry) -> Unit>()
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, surface, _, report ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, surface, _, _, _, _, report ->
             callbacks[surface] = report
             report(frame(route.cameraId))
             awaitCancellation()
@@ -91,7 +91,7 @@ class SessionEngineTest {
         var discoveries = 0
         var active = false
         val engine = SessionEngine<String>(backgroundScope, Mutex(), { discoveries++; direct },
-            { route, _, _, report ->
+            { route, _, _, _, _, _, report ->
                 active = true
                 try {
                     report(frame(route.cameraId))
@@ -116,6 +116,86 @@ class SessionEngineTest {
         assertEquals(CameraPhase.STREAMING, engine.state.value.phase)
     }
 
+    private val manual = ManualCapabilities(
+        supportsManualSensor = true, isoRange = 80..1600, exposureTimeRangeNs = 100L..50_000_000L,
+        minFocusDistance = 5f, supportsManualFocus = true, supportsManualWb = true,
+        supportsAeLock = true, supportsAfLock = true, supportsContinuousAf = true,
+        aeCompensationRange = -6..6, aeCompensationStep = 0.5f, maxAeRegions = 1, maxAfRegions = 1,
+    )
+    private fun camera(id: String, limits: ManualCapabilities) = CameraInfo(
+        id, true, listOf(size), orientation = 90, activeArray = Dimensions(4000, 3000), manual = limits,
+    )
+
+    @Test fun sliderUpdatesStayInSessionAndNeverBecomeTelemetry() = runTest {
+        val map = LensCapabilityMap.group(listOf(camera("main", manual)))
+        var opens = 0
+        lateinit var report: (CameraTelemetry) -> Unit
+        lateinit var settings: kotlinx.coroutines.flow.StateFlow<ManualControls>
+        val measured = frame("main").copy(capture = CaptureTelemetry(iso = 150, exposureTimeNs = 15_000_000L))
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { _, _, _, _, _, controls, publish ->
+            opens++
+            report = publish
+            settings = controls
+            publish(measured)
+            awaitCancellation()
+        }, {})
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.control(CameraIntent.SetLocks(true, true))
+        assertTrue(settings.value.aeLocked && settings.value.afLocked)
+        for (iso in 300..400) engine.control(CameraIntent.SetIso(iso))
+        engine.control(CameraIntent.SetFocus(3f))
+        engine.control(CameraIntent.SetWhiteBalance(WhiteBalance(4000, 10)))
+        runCurrent()
+        val requested = ManualControls(iso = 400, focusDistance = 3f, whiteBalance = WhiteBalance(4000, 10))
+        assertEquals(1, opens)
+        assertEquals(requested, settings.value)
+        assertEquals(measured, engine.state.value.telemetry)
+        report(measured.copy(capture = CaptureTelemetry(iso = 398)))
+        assertEquals(requested, engine.state.value.controls)
+        assertEquals(398, engine.state.value.telemetry?.capture?.iso)
+        assertNull(engine.state.value.telemetry?.capture?.exposureTimeNs)
+        engine.control(CameraIntent.SetIso(null))
+        engine.control(CameraIntent.SetWhiteBalance(null))
+        engine.control(CameraIntent.SetFocus(null))
+        assertEquals(ManualControls(), settings.value)
+    }
+
+    @Test fun switchingLensesClampsBeforeOpeningAndClearsMetering() = runTest {
+        val limited = manual.copy(isoRange = 100..400, minFocusDistance = 0f, supportsManualFocus = false,
+            supportsManualWb = false, exposureTimeRangeNs = 100L..1_000_000L)
+        val map = LensCapabilityMap.group(listOf(camera("main", manual), camera("fixed", limited),
+            camera("auto", ManualCapabilities())))
+        val opened = mutableListOf<ManualControls>()
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { route, _, _, _, _, controls, report ->
+            opened += controls.value
+            report(frame(route.cameraId))
+            awaitCancellation()
+        }, {})
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        val tap = MeteringPoint(0.3f, 0.7f, Dimensions(size.height, size.width), 0)
+        engine.control(CameraIntent.TapToFocus(tap))
+        assertEquals(tap, engine.state.value.controls.meteringPoint)
+        engine.select("fixed")
+        runCurrent()
+        assertNull(opened.last().meteringPoint)
+        engine.select("main")
+        runCurrent()
+        engine.control(CameraIntent.SetIso(1200))
+        engine.control(CameraIntent.SetShutter(12_000_000L))
+        engine.control(CameraIntent.SetFocus(3f))
+        engine.control(CameraIntent.SetWhiteBalance(WhiteBalance(7000)))
+        engine.select("fixed")
+        runCurrent()
+        assertEquals(ManualControls(iso = 400, exposureTimeNs = 1_000_000L), opened.last())
+        engine.select("auto")
+        runCurrent()
+        assertEquals(ManualControls(), opened.last())
+    }
+
     @Test fun rejectedPhysicalSurfaceFallsBackToLogicalZoom() = runTest {
         val parent = CameraInfo("cluster", true, listOf(size), logical = true, children = setOf("tele"),
             focalLengthsMm = listOf(4f), sensorSizeMm = SensorSizeMm(6f, 4f), zoomRatioRange = 1f..4f)
@@ -123,7 +203,7 @@ class SessionEngineTest {
             sensorSizeMm = parent.sensorSizeMm)
         val map = LensCapabilityMap.group(listOf(parent, child))
         val attempts = mutableListOf<LensRoute>()
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { route, _, _, report ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { route, _, _, _, _, _, report ->
             attempts += route
             if (route is LensRoute.LogicalPhysicalSurface) error("Physical output rejected")
             report(CameraTelemetry(route.cameraId, child.id, 8f, 2f, null))
@@ -142,7 +222,7 @@ class SessionEngineTest {
 
     @Test fun immediateResumeCannotSkipPendingClose() = runTest {
         val events = mutableListOf<String>()
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { _, _, _, _ ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { _, _, _, _, _, _, _ ->
             events += "open"
             try { awaitCancellation() } finally { events += "close" }
         }, {})
@@ -157,7 +237,7 @@ class SessionEngineTest {
 
     @Test fun mismatchedSurfaceNeverOpensAndCanRecover() = runTest {
         var opens = 0
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, report ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, _, _, _, report ->
             opens++
             report(frame(route.cameraId))
             awaitCancellation()
@@ -177,7 +257,7 @@ class SessionEngineTest {
         val parent = CameraInfo("cluster", true, listOf(size), logical = true, children = setOf("tele"))
         val child = CameraInfo("tele", false, listOf(size))
         val map = LensCapabilityMap.group(listOf(parent, child))
-        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { _, _, _, report ->
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map }, { _, _, _, _, _, _, report ->
             val other = frame(parent.id).copy(activePhysicalId = "wide")
             report(other)
             delay(50)

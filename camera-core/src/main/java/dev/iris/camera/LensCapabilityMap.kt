@@ -11,6 +11,30 @@ data class Dimensions(val width: Int, val height: Int) {
 
 data class SensorSizeMm(val width: Float, val height: Float)
 
+/** Values from one characteristics record. Unknown ranges stay absent, missing keys confer no support. */
+data class ManualCapabilities(
+    val supportsManualSensor: Boolean = false,
+    val isoRange: IntRange? = null,
+    val exposureTimeRangeNs: LongRange? = null,
+    val minFocusDistance: Float? = null,
+    val hyperfocalDistance: Float? = null,
+    val aeCompensationRange: IntRange? = null,
+    val aeCompensationStep: Float? = null,
+    val maxAeRegions: Int = 0,
+    val maxAfRegions: Int = 0,
+    val supportsManualFocus: Boolean = false,
+    val supportsManualWb: Boolean = false,
+    val supportsAutoWb: Boolean = false,
+    val supportsAeLock: Boolean = false,
+    val supportsAfLock: Boolean = false,
+    val supportsContinuousAf: Boolean = false,
+    val supportsAutoAf: Boolean = false,
+    val colorTemperatureRange: IntRange? = null,
+    val physicalIso: Boolean = false,
+    val physicalExposure: Boolean = false,
+    val physicalFrameDuration: Boolean = false,
+)
+
 /** cameraId is always an openable ID. Only the physical route binds an output to a child. */
 sealed interface LensRoute {
     val cameraId: String
@@ -50,11 +74,32 @@ data class LensCapabilities(
     val dynamicRangeProfiles: Set<Long>,
     val sensorSizeMm: SensorSizeMm?,
     val zoomRatioRange: ClosedFloatingPointRange<Float>?,
-)
+    val manual: ManualCapabilities = ManualCapabilities(),
+    val jpegSupported: Boolean = false,
+) {
+    val detents by lazy { ManualDetents.from(this) }
+    val supportsManualSensor get() = manual.supportsManualSensor
+    val isoRange get() = manual.isoRange
+    val exposureTimeRangeNs get() = manual.exposureTimeRangeNs
+    val minFocusDistance get() = manual.minFocusDistance
+    val hyperfocalDistance get() = manual.hyperfocalDistance
+    val aeCompensationRange get() = manual.aeCompensationRange
+    val aeCompensationStep get() = manual.aeCompensationStep
+    val maxAeRegions get() = manual.maxAeRegions
+    val maxAfRegions get() = manual.maxAfRegions
+    val supportsManualFocus get() = manual.supportsManualFocus
+    val supportsManualWb get() = manual.supportsManualWb
+    val supportsAeLock get() = manual.supportsAeLock
+    val supportsAfLock get() = manual.supportsAfLock
+    val supportsManualExposure get() = supportsManualSensor && isoRange != null && exposureTimeRangeNs != null
+    val supportsEv get() = aeCompensationRange?.let { it.first < it.last } == true &&
+        (aeCompensationStep ?: 0f) > 0f
+}
 
 data class LensCapabilityMap(
     val lenses: List<LensCapabilities> = emptyList(),
     val activeArrays: Map<String, Dimensions> = emptyMap(),
+    val capabilitiesById: Map<String, ManualCapabilities> = emptyMap(),
 ) {
     companion object {
         /** Deduplicate by camera identity, never by label, focal length or camera list order. */
@@ -91,9 +136,11 @@ data class LensCapabilityMap(
                     activeArray = camera.activeArray,
                     routes = routes,
                     rawSensorSupported = camera.rawSensorSupported,
+                    jpegSupported = camera.jpegSupported,
                     dynamicRangeProfiles = camera.dynamicRangeProfiles,
                     sensorSizeMm = camera.sensorSizeMm,
                     zoomRatioRange = owner?.zoomRatioRange ?: camera.zoomRatioRange,
+                    manual = camera.manual,
                 )
             }
             // A logical device with inaccessible sub-camera metadata still has its own preview.
@@ -102,7 +149,7 @@ data class LensCapabilityMap(
             val selectable = entries.filterNot { it.key in represented }.sortedBy { it.facing }
             return LensCapabilityMap(selectable, cameras.mapNotNull { camera ->
                 camera.activeArray?.let { camera.id to it }
-            }.toMap())
+            }.toMap(), cameras.associate { it.id to it.manual })
         }
     }
 }
@@ -122,6 +169,8 @@ internal data class CameraInfo(
     val dynamicRangeProfiles: Set<Long> = emptySet(),
     val sensorSizeMm: SensorSizeMm? = null,
     val zoomRatioRange: ClosedFloatingPointRange<Float>? = null,
+    val manual: ManualCapabilities = ManualCapabilities(),
+    val jpegSupported: Boolean = false,
 ) {
     // A preview budget only. Every candidate must come from the stream configuration map.
     val preview = sizes.filter { it.width > 0 && it.height > 0 }.distinct().sortedWith(

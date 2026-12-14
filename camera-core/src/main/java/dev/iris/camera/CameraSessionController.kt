@@ -1,12 +1,34 @@
 package dev.iris.camera
 
 import android.content.Context
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.display.DisplayManager
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.util.Rational
+import android.util.Size
+import android.view.Display
+import android.view.OrientationEventListener
 import android.view.Surface
+import android.view.SurfaceHolder
+import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -14,15 +36,17 @@ import kotlinx.coroutines.sync.Mutex
 internal const val VERIFY = "CAM_VERIFY"
 
 class CameraSessionController(context: Context) : AutoCloseable {
+    private val captures = CaptureBridge()
     private val manager = context.getSystemService(CameraManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engine = SessionEngine<Surface>(
         scope, deviceLock, CameraDiscovery(manager)::discover,
-        CameraPreview(manager, context.mainExecutor)::stream,
-    ) { text ->
-        // Logcat truncates long entries, especially the complete stream size lists.
-        text.chunked(2500).forEachIndexed { index, part -> Log.i(VERIFY, "[$index] $part") }
-    }
+        CameraPreview(manager, context.mainExecutor, context.applicationContext, captures)::stream,
+        log = { text ->
+            text.chunked(2500).forEachIndexed { index, part -> Log.i(VERIFY, "[$index] $part") }
+        },
+        captures = captures,
+    )
     val state: StateFlow<CameraState> = engine.state
 
     fun accept(intent: CameraIntent) {
@@ -32,6 +56,8 @@ class CameraSessionController(context: Context) : AutoCloseable {
             is CameraIntent.SwitchLens -> engine.select(intent.lensKey)
             is CameraIntent.AttachPreview -> engine.attach(intent.surface, intent.size, intent.token)
             is CameraIntent.DetachPreview -> engine.detach(intent.token)
+            is CameraIntent.Control -> engine.control(intent)
+            is CameraIntent.Capture -> engine.capture(intent)
         }
     }
 
@@ -42,5 +68,639 @@ class CameraSessionController(context: Context) : AutoCloseable {
     private companion object {
         // An Activity can be recreated before its predecessor receives onClosed.
         val deviceLock = Mutex()
+    }
+}
+
+/** Confined to a single preview stream. No seed or color transform crosses lens boundaries. */
+internal class ManualRequests(
+    private val lens: LensCapabilities,
+    private val preview: PreviewSpec,
+    private val sensor: Dimensions?,
+    private val boundId: String?,
+    private val parent: ManualCapabilities?,
+) {
+    private val physical = boundId?.takeIf {
+        lens.manual.run { physicalIso || physicalExposure || physicalFrameDuration }
+    }
+
+    fun builder(device: CameraDevice, template: Int, controls: ManualControls): CaptureRequest.Builder =
+        if (controls.manualExposure && physical != null) device.createCaptureRequest(template, setOf(physical))
+        else device.createCaptureRequest(template)
+
+    private var latest: CaptureTelemetry? = null
+    private var transform: ColorSpaceTransform? = null
+    private var seededIso: Int? = null
+    private var seededTime: Long? = null
+    private var focusPoint: MeteringPoint? = null
+    private var previewIntervalNs: Long? = null
+
+    @Synchronized
+    fun observe(result: CaptureResult, telemetry: CaptureTelemetry) {
+        latest = telemetry
+        if (result[CaptureResult.CONTROL_AE_MODE] == CaptureResult.CONTROL_AE_MODE_ON) {
+            previewIntervalNs = result[CaptureResult.SENSOR_FRAME_DURATION]
+        }
+        if (result[CaptureResult.CONTROL_AWB_MODE] != CaptureResult.CONTROL_AWB_MODE_AUTO) return
+        val matrix = result[CaptureResult.COLOR_CORRECTION_TRANSFORM] ?: return
+        if (matrix == transform) return
+        // Reject broken HAL metadata (undefined rationals or a completely black output channel).
+        for (row in 0..2) {
+            var nonZero = false
+            for (column in 0..2) {
+                val value = matrix.getElement(column, row).toFloat()
+                if (!value.isFinite()) return
+                if (value != 0f) nonZero = true
+            }
+            if (!nonZero) return
+        }
+        transform = matrix
+    }
+
+    @Synchronized
+    fun resolveExposure(controls: ManualControls): SeededExposure? = Manual3AMath.seed(controls.copy(
+        iso = controls.iso ?: seededIso,
+        exposureTimeNs = controls.exposureTimeNs ?: seededTime,
+    ), latest, lens)
+
+    /** Only still requests supply the configured stream timing floor. */
+    @Synchronized
+    fun apply(builder: CaptureRequest.Builder, controls: ManualControls, stillMinNs: Long? = null): Boolean = with(builder) {
+        if (controls.manualExposure) {
+            // Freeze the measured companion for the entire dial drag, including unrelated edits.
+            val pair = resolveExposure(controls) ?: return false
+            if (stillMinNs == null) {
+                seededIso = pair.iso.takeIf { controls.iso == null }
+                seededTime = pair.exposureTimeNs.takeIf { controls.exposureTimeNs == null }
+            }
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            val exposure = if (stillMinNs != null) pair.exposureTimeNs else Manual3AMath.previewTime(
+                pair.exposureTimeNs, previewIntervalNs, requireNotNull(lens.exposureTimeRangeNs))
+            // Keep the logical request legal even when the physical camera has a wider range.
+            set(CaptureRequest.SENSOR_SENSITIVITY, parent?.isoRange?.let { pair.iso.coerceIn(it) } ?: pair.iso)
+            val logicalExposure = parent?.exposureTimeRangeNs?.let { exposure.coerceIn(it) } ?: exposure
+            set(CaptureRequest.SENSOR_EXPOSURE_TIME, logicalExposure)
+            if (physical != null) {
+                if (lens.manual.physicalIso) setPhysicalCameraKey(CaptureRequest.SENSOR_SENSITIVITY, pair.iso, physical)
+                if (lens.manual.physicalExposure) setPhysicalCameraKey(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure, physical)
+            }
+            if (stillMinNs != null) {
+                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, null)
+                val duration = maxOf(stillMinNs, exposure, logicalExposure)
+                set(CaptureRequest.SENSOR_FRAME_DURATION, duration)
+                if (physical != null && lens.manual.physicalFrameDuration) {
+                    setPhysicalCameraKey(CaptureRequest.SENSOR_FRAME_DURATION, duration, physical)
+                }
+            }
+        } else {
+            if (stillMinNs == null) {
+                seededIso = null
+                seededTime = null
+            }
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            if (lens.supportsEv) set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, controls.evSteps)
+        }
+        if (lens.supportsAeLock) set(CaptureRequest.CONTROL_AE_LOCK, controls.aeLocked)
+
+        // An AE-only tap during AF lock must leave the active focus mode and region alone.
+        if (!controls.afLocked) focusPoint = controls.meteringPoint?.takeIf { controls.hasFocusTap() }
+        when {
+            controls.focusDistance != null && lens.supportsManualFocus -> {
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                set(CaptureRequest.LENS_FOCUS_DISTANCE, controls.focusDistance)
+            }
+            lens.manual.supportsAutoAf && (focusPoint != null || !lens.manual.supportsContinuousAf) ->
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            lens.manual.supportsContinuousAf ->
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+        }
+        if (lens.supportsAfLock) set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+
+        val wb = controls.whiteBalance
+        if (wb != null && lens.supportsManualWb) {
+            set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
+            if (Build.VERSION.SDK_INT >= 36 && lens.manual.colorTemperatureRange != null) {
+                set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_CCT)
+                set(CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE, wb.kelvin)
+                set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, wb.tint)
+            } else {
+                set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                set(CaptureRequest.COLOR_CORRECTION_GAINS, Manual3AMath.vector(wb))
+                set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, transform ?: identity)
+            }
+        } else if (lens.manual.supportsAutoWb) {
+            set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+        }
+
+        val tap = controls.meteringPoint
+        if (sensor != null) {
+            // CONTROL_ZOOM_RATIO already defines post-zoom active-array coordinates. A second
+            // crop here would move the tap toward the center on optical zoom routes.
+            if (tap != null && !controls.manualExposure && !controls.aeLocked && lens.maxAeRegions > 0) {
+                Manual3AMath.metering(tap, preview, sensor, 1f)?.let { region ->
+                    set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
+                }
+            }
+            focusPoint?.let { Manual3AMath.metering(it, preview, sensor, 1f) }?.let { region ->
+                set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
+            }
+        }
+        true
+    }
+
+    private fun ManualControls.hasFocusTap() =
+        meteringPoint != null && focusDistance == null && lens.maxAfRegions > 0
+
+    /** Triggers go on single captures only. Repeating START would continuously restart the scan. */
+    fun triggers(previous: ManualControls?, next: ManualControls): List<Int> {
+        if (!lens.supportsAfLock) return emptyList()
+        val hadTrigger = previous != null && (previous.hasFocusTap() || previous.afLocked)
+        val needsTrigger = next.hasFocusTap() || next.afLocked
+        val retarget = !next.afLocked && next.hasFocusTap() && previous?.meteringPoint != next.meteringPoint
+        return buildList {
+            if (hadTrigger && (!needsTrigger || retarget)) add(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            // Locking after a tap still requires a START edge so the HAL transitions its
+            // AF state to FOCUSED_LOCKED. Unlocking is handled by the CANCEL edge above.
+            if (needsTrigger && (!hadTrigger || retarget || (next.afLocked && previous?.afLocked != true))) {
+                add(CaptureRequest.CONTROL_AF_TRIGGER_START)
+            }
+        }
+    }
+
+    private val identity by lazy {
+        ColorSpaceTransform(Array(9) { Rational(if (it % 4 == 0) 1 else 0, 1) })
+    }
+}
+
+/** A callback can only publish to the stream which registered it. */
+internal class CaptureBridge {
+    private var owner: StillSession? = null
+    lateinit var publish: (CaptureStatus) -> Unit
+
+    @Synchronized fun attach(session: StillSession, status: CaptureStatus) {
+        owner = session
+        publish(status)
+    }
+
+    @Synchronized fun detach(session: StillSession) {
+        if (session === owner) owner = null
+    }
+
+    @Synchronized fun report(session: StillSession, status: CaptureStatus) {
+        if (session === owner) publish(status)
+    }
+
+    @Synchronized fun send(intent: CameraIntent.Capture) {
+        owner?.accept(intent)
+    }
+}
+
+/** One set of readers per configured stream. Request submission is serialized off the UI
+ * thread. Each slot covers the whole interval from submission through file publication. */
+internal class StillSession(
+    private val context: Context,
+    manager: CameraManager,
+    private val route: LensRoute,
+    private val lens: LensCapabilities,
+    preview: PreviewSpec,
+    private val surface: Surface,
+    private val captures: CaptureBridge,
+    raw: Boolean,
+    jpeg: Boolean,
+) : AutoCloseable {
+    private val queue = Dispatchers.IO.limitedParallelism(1).asExecutor()
+    private val timeout = Handler(Looper.getMainLooper())
+    private val physicalId = (route as? LensRoute.LogicalPhysicalSurface)?.physicalId
+    private val chars = manager.getCameraCharacteristics(physicalId ?: route.cameraId)
+    private val logical = if (physicalId != null) manager.getCameraCharacteristics(route.cameraId) else chars
+    private val streams = chars[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
+    private val keys = logical.availableCaptureRequestKeys.toSet()
+    private val rotation = object : OrientationEventListener(context) {
+        @Volatile var degrees: Int? = null
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation != ORIENTATION_UNKNOWN) degrees = ((orientation + 45) / 90 * 90) % 360
+        }
+    }
+    private val sensorOrientation = chars[CameraCharacteristics.SENSOR_ORIENTATION] ?: preview.sensorOrientation
+    private val stills = mutableMapOf<Int, Output>()
+    private data class Output(val config: OutputConfiguration, val writer: DngCaptureWriter)
+    val outputs: List<OutputConfiguration> get() = stills.values.map { it.config }
+    private var minFrameNs = runCatching {
+        streams?.getOutputMinFrameDuration(SurfaceHolder::class.java, Size(preview.size.width, preview.size.height))
+    }.getOrNull() ?: 0L
+
+    @Volatile private var closed = false
+    @Volatile private var status = CaptureStatus()
+    @Volatile var lastFrameNumber = -1L
+        private set
+    val inFlight get() = status.inFlight
+    private lateinit var session: CameraCaptureSession
+    private lateinit var requests: ManualRequests
+    private lateinit var controls: StateFlow<ManualControls>
+    private lateinit var executor: Executor
+    private var outstanding = 0
+    private var burstBytes = 0L
+    private var bracketBase: ManualControls? = null
+    private var bracketReference: SeededExposure? = null
+    private var metering: BracketMetering? = null
+    private var failures = 0
+    private val awaiting = mutableSetOf<Frame>()
+
+    init {
+        try {
+            if (sensorOrientation != null && raw && lens.rawSensorSupported &&
+                chars[CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES]?.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true) {
+                RawSensorGeometry.select(chars)?.let { add(ImageFormat.RAW_SENSOR, it, 4) }
+            }
+            if (sensorOrientation != null && jpeg && lens.jpegSupported) {
+                streams?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width.toLong() * it.height }
+                    ?.let { add(ImageFormat.JPEG, Dimensions(it.width, it.height), 2) }
+            }
+        } catch (error: Exception) {
+            stills.values.forEach { it.writer.close() }
+            throw error
+        }
+    }
+
+    private fun add(format: Int, size: Dimensions, capacity: Int) {
+        val duration = streams?.getOutputMinFrameDuration(format, Size(size.width, size.height)) ?: 0L
+        minFrameNs = maxOf(minFrameNs, duration)
+        val reader = ImageReader.newInstance(size.width, size.height, format, capacity)
+        try {
+            val config = OutputConfiguration(reader.surface).apply { physicalId?.let { setPhysicalCameraId(it) } }
+            val writer = DngCaptureWriter(context, reader, chars,
+                { saved -> queue.execute { finish(saved, null) } },
+                { reason -> queue.execute { finish(null, reason) } })
+            stills[format] = Output(config, writer)
+            Log.i(VERIFY, "Still output camera=${route.cameraId} bound=$physicalId format=$format size=$size minNs=$duration")
+        } catch (error: Exception) {
+            reader.close()
+            throw error
+        }
+    }
+
+    private lateinit var pausePreview: () -> Unit
+    private lateinit var resumePreview: () -> Unit
+
+    fun start(session: CameraCaptureSession, requests: ManualRequests, controls: StateFlow<ManualControls>,
+              executor: Executor, pausePreview: () -> Unit, resumePreview: () -> Unit) {
+        this.pausePreview = pausePreview
+        this.resumePreview = resumePreview
+        this.session = session
+        this.requests = requests
+        this.controls = controls
+        this.executor = executor
+        val modes = buildSet {
+            if (ImageFormat.RAW_SENSOR in stills) add(CaptureMode.RAW_DNG)
+            if (ImageFormat.JPEG in stills) add(CaptureMode.CLEAN_JPEG)
+            if (ImageFormat.RAW_SENSOR in stills) add(CaptureMode.RAW_BURST)
+        }
+        if (modes.isNotEmpty() && rotation.canDetectOrientation()) rotation.enable()
+        status = CaptureStatus(mode = modes.firstOrNull() ?: CaptureMode.RAW_DNG, availableModes = modes)
+        captures.attach(this, status)
+        Log.i(VERIFY, "Still session key=${lens.key} modes=$modes minFrameNs=$minFrameNs")
+    }
+
+    private fun update(next: CaptureStatus) {
+        status = next
+        captures.report(this, next)
+    }
+
+    fun accept(intent: CameraIntent.Capture) = queue.execute {
+        if (closed || status.availableModes.isEmpty()) return@execute
+        when (intent) {
+            is CameraIntent.SetBurstLimit -> if (!inFlight && status.mode == CaptureMode.RAW_BURST) {
+                update(status.copy(burstLimit = intent.limit))
+            }
+            is CameraIntent.SetBurstBracketEvStep -> if (!inFlight && status.mode == CaptureMode.RAW_BURST) {
+                if (intent.evStep == 0f || BurstCoordinator.supported(controls.value, lens)) {
+                    update(status.copy(burstBracketEvStep = intent.evStep))
+                }
+            }
+            is CameraIntent.SetCaptureMode -> if (!inFlight && intent.mode in status.availableModes) {
+                update(status.copy(mode = intent.mode, burstFrameCount = 0, error = null))
+            }
+            CameraIntent.StopBurst -> if (status.bursting) {
+                update(status.copy(bursting = false))
+                metering?.cancel()
+            }
+            CameraIntent.CaptureStill, CameraIntent.StartBurst -> {
+                val burst = intent == CameraIntent.StartBurst
+                if (inFlight || burst != (status.mode == CaptureMode.RAW_BURST)) return@execute
+                val base = controls.value
+                if (burst && status.burstBracketEvStep != 0f && !BurstCoordinator.supported(base, lens)) {
+                    update(status.copy(burstBracketEvStep = 0f))
+                }
+                bracketBase = if (burst && status.burstBracketEvStep != 0f) {
+                    if (base.manualExposure) {
+                        val pair = requests.resolveExposure(base)
+                        if (pair == null) {
+                            update(status.copy(error = "Missing exposure measurement"))
+                            return@execute
+                        }
+                        base.copy(iso = pair.iso, exposureTimeNs = pair.exposureTimeNs)
+                    } else base
+                } else null
+                failures = 0
+                burstBytes = 0L
+                bracketReference = null
+                update(status.copy(inFlight = true, bursting = burst, burstFrameCount = 0, error = null))
+                pump()
+            }
+        }
+    }
+
+    private fun pump() {
+        while (!closed && inFlight) {
+            val latest = bracketBase ?: controls.value
+            if (status.mode == CaptureMode.RAW_BURST) {
+                if (!BurstCoordinator.canSubmit(status, outstanding, latest)) return
+            } else if (outstanding > 0) return
+            outstanding++
+            try {
+                val offset = if (bracketBase == null) null else status.burstBracketSequence.let {
+                    it[status.burstFrameCount % it.size]
+                }
+                val shot = if (offset == null) latest else BurstCoordinator.bracket(latest, offset, lens)
+                if (offset != null && !shot.manualExposure) {
+                    val meter = BracketMetering(shot, offset)
+                    metering = meter
+                    meter.start()
+                    return
+                }
+                submit(shot, offset)
+            } catch (error: Exception) {
+                Log.e(VERIFY, "Still submission failed", error)
+                metering?.release()
+                finish(null, "Capture request failed")
+                return
+            }
+        }
+    }
+
+    /** A single compensated still may use the previous preview's AE solution. Let the
+     * sensor adjust first, without allocating RAW buffers for the metering frames. */
+    private inner class BracketMetering(val shot: ManualControls, val offset: Float) :
+        CameraCaptureSession.CaptureCallback(), Runnable {
+        private var frames = 0
+        private var settledFrames = 0
+
+        fun start() {
+            val request = requests.builder(session.device, CameraDevice.TEMPLATE_PREVIEW, shot).apply {
+                addTarget(surface)
+                if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
+                    set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
+                }
+                check(requests.apply(this, shot))
+            }.build()
+            pausePreview()
+            session.setSingleRepeatingRequest(request, executor, this)
+            timeout.postDelayed(this, 2_500L)
+        }
+
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest,
+                                        result: TotalCaptureResult) = queue.execute {
+            if (metering !== this || closed) return@execute
+            frames++
+            val ae = result[CaptureResult.CONTROL_AE_STATE]
+            val ev = result[CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION]
+            val settled = ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
+            settledFrames = if (ev == shot.evSteps && settled) settledFrames + 1 else 0
+            if (settledFrames >= 2) {
+                Log.i(VERIFY, "AEB metered requestedEvOffset=$offset compensation=$ev frames=$frames aeState=$ae " +
+                    "fps=${result[CaptureResult.CONTROL_AE_TARGET_FPS_RANGE]} " +
+                    "iso=${result[CaptureResult.SENSOR_SENSITIVITY]} exposureTimeNs=${result[CaptureResult.SENSOR_EXPOSURE_TIME]} " +
+                    "postRawBoost=${result[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST]}")
+                capture()
+            }
+        }
+
+        override fun run() = queue.execute {
+            if (metering !== this || closed) return@execute
+            Log.w(VERIFY, "AEB convergence unconfirmed evOffset=$offset frames=$frames")
+            if (frames == 0) {
+                release()
+                finish(null, "No bracket metering frames")
+            } else capture()
+        }
+
+        private fun capture() {
+            try {
+                submit(shot, offset)
+            } catch (error: Exception) {
+                Log.e(VERIFY, "Bracket submission failed evOffset=$offset", error)
+                finish(null, "Bracket request failed")
+            } finally {
+                release()
+            }
+        }
+
+        fun release() {
+            metering = null
+            timeout.removeCallbacks(this)
+            if (!closed) resumePreview()
+        }
+
+        fun cancel() {
+            release()
+            // A pending AE transition has no submitted still or writer callback to drain.
+            outstanding--
+            update(status.copy(inFlight = false, bursting = false))
+            logBurstSummary(status)
+        }
+    }
+
+    private fun orientation(): Int {
+        val device = rotation.degrees ?: run {
+            val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            (360 - (display?.rotation ?: Surface.ROTATION_0) * 90) % 360
+        }
+        return (requireNotNull(sensorOrientation) + (if (lens.facing == Facing.FRONT) -device else device) + 360) % 360
+    }
+
+    private fun CaptureRequest.Builder.cleanJpeg(degrees: Int) {
+        if (CaptureRequest.JPEG_ORIENTATION in keys) set(CaptureRequest.JPEG_ORIENTATION, degrees)
+        val edge = chars[CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES]
+        if (CaptureRequest.EDGE_MODE in keys && edge?.contains(CaptureRequest.EDGE_MODE_OFF) == true) {
+            set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+        }
+        val noise = chars[CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES] ?: return
+        if (CaptureRequest.NOISE_REDUCTION_MODE in keys) {
+            listOf(CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL, CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+                CaptureRequest.NOISE_REDUCTION_MODE_OFF).firstOrNull { it in noise }
+                ?.let { set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
+        }
+    }
+
+    private fun submit(next: ManualControls, evOffset: Float? = null) {
+        val jpeg = status.mode == CaptureMode.CLEAN_JPEG
+        val output = stills.getValue(if (jpeg) ImageFormat.JPEG else ImageFormat.RAW_SENSOR)
+        val degrees = orientation()
+        val builder = requests.builder(session.device, CameraDevice.TEMPLATE_STILL_CAPTURE, next).apply {
+            addTarget(output.config.surface!!)
+            addTarget(surface)
+            if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
+                set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
+            }
+            check(requests.apply(this, next, minFrameNs)) { "Missing exposure measurement" }
+            if (CaptureRequest.CONTROL_ENABLE_ZSL in keys) set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
+            if (jpeg) cleanJpeg(degrees)
+        }
+        val request = builder.build()
+        val bound = physicalId?.takeIf { next.manualExposure }
+        val exposure = if (bound != null && lens.manual.physicalExposure)
+            builder.getPhysicalCameraKey(CaptureRequest.SENSOR_EXPOSURE_TIME, bound)
+            else request[CaptureRequest.SENSOR_EXPOSURE_TIME].takeIf { next.manualExposure }
+        val iso = if (bound != null && lens.manual.physicalIso)
+            builder.getPhysicalCameraKey(CaptureRequest.SENSOR_SENSITIVITY, bound)
+            else request[CaptureRequest.SENSOR_SENSITIVITY].takeIf { next.manualExposure }
+        val ns = exposure ?: 0L
+        val duration = request[CaptureRequest.SENSOR_FRAME_DURATION] ?: 0L
+        val details = "requestedEvOffset=$evOffset requestedExposureTimeNs=$exposure requestedIso=$iso " +
+            "requestedCompensation=${request[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION]}"
+        Log.i(VERIFY, "Still request mode=${status.mode} $details logicalIso=${request[CaptureRequest.SENSOR_SENSITIVITY]} " +
+            "exposureTimeNs=${request[CaptureRequest.SENSOR_EXPOSURE_TIME]} durationNs=$duration orientation=$degrees " +
+            "zsl=${request[CaptureRequest.CONTROL_ENABLE_ZSL]} bound=$physicalId")
+        if (next.manualExposure) {
+            check(ns > 0L && duration >= maxOf(ns, request[CaptureRequest.SENSOR_EXPOSURE_TIME] ?: 0L)) {
+                "Invalid manual exposure or frame duration"
+            }
+        }
+        val callback = Frame(output.writer, degrees, ns, details, evOffset)
+        output.writer.imageWaitMs = callback.waitMs
+        if (callback.longExposure) pausePreview()
+        try {
+            session.captureSingleRequest(request, executor, callback)
+        } catch (e: Exception) {
+            if (callback.longExposure && !closed) resumePreview()
+            throw e
+        }
+        awaiting.add(callback)
+        if (callback.longExposure) {
+            // Some HALs deliver onCaptureStarted late. Show the requested duration as soon
+            // as submission succeeds, throughout the interval where preview is paused.
+            update(status.copy(longExposureProgress = LongExposureProgress(true, ns)))
+        }
+        timeout.postDelayed(callback, callback.waitMs)
+    }
+
+    private inner class Frame(
+        val writer: DngCaptureWriter, val degrees: Int, val exposureNs: Long, val details: String,
+        val evOffset: Float?,
+    ) : CameraCaptureSession.CaptureCallback(), Runnable {
+        val longExposure = exposureNs > 500_000_000L
+        val waitMs = RawCaptureLifecycle.timeoutMs(exposureNs)
+        private var startedFrame: Long? = null
+
+        override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+            queue.execute {
+                if (closed || this !in awaiting) return@execute
+                startedFrame = frameNumber
+                if (longExposure) {
+                    Log.i(VERIFY, "Long exposure started frame=$frameNumber timestampNs=$timestamp $details")
+                }
+            }
+        }
+
+        private fun complete(block: () -> Unit) = queue.execute {
+            if (!awaiting.remove(this)) return@execute
+            timeout.removeCallbacks(this)
+            if (longExposure && !closed) {
+                update(status.copy(longExposureProgress = LongExposureProgress()))
+                resumePreview()
+            }
+            block()
+        }
+
+        fun failed(reason: String, frame: Long? = startedFrame) {
+            Log.e(VERIFY, "Still failure reason=$reason frameNumber=$frame bound=$physicalId $details " +
+                "actualExposureTimeNs=null actualIso=null")
+            finish(null, reason)
+        }
+
+        override fun run() = complete { failed("Capture timed out after ${waitMs}ms") }
+        override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) =
+            complete { failed("Capture aborted sequenceId=$sequenceId") }
+        override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) =
+            complete {
+                failed("CaptureFailure reason=${failure.reason} sequenceId=${failure.sequenceId} " +
+                    "imageCaptured=${failure.wasImageCaptured()}", failure.frameNumber)
+            }
+
+        @Suppress("DEPRECATION")
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) = complete {
+            lastFrameNumber = result.frameNumber
+            val active = if (Build.VERSION.SDK_INT >= 29) result[CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID] else null
+            val measured = if (physicalId == null) result else if (Build.VERSION.SDK_INT >= 31) {
+                result.physicalCameraTotalResults[physicalId]
+            } else result.physicalCameraResults[physicalId]
+            if (measured == null) {
+                failed("Camera did not report physical metadata", result.frameNumber)
+            } else {
+                val observed = physicalId ?: active ?: route.cameraId.takeIf {
+                    route is LensRoute.DirectOpen && lens.logicalId != route.cameraId
+                }
+                val time = measured[CaptureResult.SENSOR_EXPOSURE_TIME]
+                val iso = measured[CaptureResult.SENSOR_SENSITIVITY]
+                val duration = measured[CaptureResult.SENSOR_FRAME_DURATION]
+                val sensorEv = if (evOffset == null) null else {
+                    val sample = if (iso != null && iso > 0 && time != null && time > 0) SeededExposure(iso, time) else null
+                    if (evOffset == 0f) bracketReference = sample
+                    BurstCoordinator.sensorEv(bracketReference, sample)
+                }
+                Log.i(VERIFY, "Still TotalCaptureResult frame=${result.frameNumber} active=$active output=$observed " +
+                    "$details sensorEvOffset=$sensorEv compensation=${result[CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION]} " +
+                    "fps=${result[CaptureResult.CONTROL_AE_TARGET_FPS_RANGE]} postRawBoost=${measured[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST]} " +
+                    "iso=$iso exposureTimeNs=$time durationNs=$duration ae=${measured[CaptureResult.CONTROL_AE_MODE]} " +
+                    "edge=${measured[CaptureResult.EDGE_MODE]} noise=${measured[CaptureResult.NOISE_REDUCTION_MODE]}")
+                if (duration != null && time != null && duration < time) {
+                    Log.w(VERIFY, "HAL frame duration $duration below exposure $time frame=${result.frameNumber}")
+                }
+                writer.result(measured, degrees, observed, waitMs)
+            }
+        }
+    }
+
+    private fun finish(saved: SavedCapture?, error: String?) {
+        outstanding--
+        val burst = status.mode == CaptureMode.RAW_BURST
+        var next = status
+        if (saved != null) {
+            burstBytes += saved.bytes
+            next = next.copy(lastSavedPath = saved.path, dimensions = saved.dimensions, iso = saved.iso,
+                exposureTimeNs = saved.exposureTimeNs, activePhysicalId = saved.activePhysicalId,
+                burstFrameCount = if (burst) next.burstFrameCount + 1 else 0)
+        } else {
+            failures++
+            Log.e(VERIFY, "Still dropped: $error")
+            next = next.copy(bursting = false, error = error)
+        }
+        val more = BurstCoordinator.needsMore(next) && !closed
+        update(next.copy(inFlight = more || outstanding > 0, bursting = more))
+        if (burst && !inFlight) logBurstSummary(next)
+        if (more) pump()
+    }
+
+    private fun logBurstSummary(next: CaptureStatus) {
+        val last = if (next.burstFrameCount == 0) "last=none" else
+            "last=${next.lastSavedPath} dimensions=${next.dimensions} iso=${next.iso} " +
+                "exposureTimeNs=${next.exposureTimeNs} activePhysicalId=${next.activePhysicalId}"
+        Log.i(VERIFY, "Burst summary saved=${next.burstFrameCount} dropped=$failures bytes=$burstBytes $last")
+    }
+
+    override fun close() {
+        closed = true
+        captures.detach(this)
+        rotation.disable()
+        queue.execute {
+            metering?.cancel()
+            awaiting.forEach {
+                timeout.removeCallbacks(it)
+                it.failed("Session closed")
+            }
+            awaiting.clear()
+            stills.values.forEach { it.writer.close() }
+        }
     }
 }

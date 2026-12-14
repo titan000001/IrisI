@@ -2,7 +2,9 @@ package dev.iris.one
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,6 +21,11 @@ import dev.iris.viewfinder.Viewfinder
 class MainActivity : ComponentActivity() {
     private lateinit var camera: CameraSessionController
     private var granted by mutableStateOf(false)
+    private val legacyStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        // The dialog can stop the camera. Never fire a delayed shutter on return.
+        val message = if (allowed) "Ready to save. Tap the shutter again." else "Storage access is required to save in DCIM."
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
         if (granted && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -34,9 +41,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by camera.state.collectAsStateWithLifecycle()
             val visible = if (granted) state else state.copy(message = "Camera permission required")
-            Viewfinder(visible, camera::accept)
+            Viewfinder(visible, ::dispatch)
         }
         if (!granted && savedInstanceState == null) permission.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun dispatch(intent: CameraIntent) {
+        if (Build.VERSION.SDK_INT == 28 &&
+            (intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst) &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else camera.accept(intent)
     }
 
     private fun hasCameraPermission() =

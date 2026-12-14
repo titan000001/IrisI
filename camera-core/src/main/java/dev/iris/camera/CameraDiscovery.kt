@@ -14,7 +14,9 @@ class CameraDiscovery(private val manager: CameraManager) {
         val direct = openable.mapNotNull { read(it, openable = true) }
         val hidden = direct.flatMap { it.children }.toSortedSet() - openable
         val children = hidden.mapNotNull { read(it, openable = false) }
-        return LensCapabilityMap.group(direct + children)
+        val cameras = direct + children
+        cameras.forEach { Log.i(VERIFY, "Characteristics id=${it.id} openable=${it.openable} ${it.manual}") }
+        return LensCapabilityMap.group(cameras)
     }
 
     // One inaccessible child (or a disconnected external device) must not drop the other lenses.
@@ -51,14 +53,66 @@ class CameraDiscovery(private val manager: CameraManager) {
             activeArray = chars[Keys.SENSOR_INFO_ACTIVE_ARRAY_SIZE]?.takeUnless { it.isEmpty }
                 ?.let { Dimensions(it.width(), it.height()) },
             rawSensorSupported = raw,
+            jpegSupported = !streams?.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty(),
             dynamicRangeProfiles = profiles,
             sensorSizeMm = chars[Keys.SENSOR_INFO_PHYSICAL_SIZE]?.takeIf { it.width > 0 && it.height > 0 }
                 ?.let { SensorSizeMm(it.width, it.height) },
             zoomRatioRange = zoom,
+            manual = chars.manualCapabilities(capabilities),
         )
     } catch (error: Exception) {
-        Log.w("CAM_VERIFY", "Cannot read camera characteristics for id=$id", error)
+        Log.w(VERIFY, "Cannot read camera characteristics for id=$id", error)
         null
     }
 
+}
+
+private fun Keys.manualCapabilities(capabilities: Set<Int>): ManualCapabilities {
+    val keys = availableCaptureRequestKeys.toSet()
+    val overrides = if (Keys.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in capabilities)
+        availablePhysicalCameraRequestKeys.orEmpty() else emptyList()
+    val af = get(Keys.CONTROL_AF_AVAILABLE_MODES)?.toSet().orEmpty()
+    val ae = get(Keys.CONTROL_AE_AVAILABLE_MODES)?.toSet().orEmpty()
+    val awb = get(Keys.CONTROL_AWB_AVAILABLE_MODES)?.toSet().orEmpty()
+    val minimum = get(Keys.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.takeIf { it.isFinite() && it >= 0f }
+    val movable = (minimum ?: 0f) > 0f && CaptureRequest.CONTROL_AF_MODE in keys
+    val continuous = movable && Keys.CONTROL_AF_MODE_CONTINUOUS_PICTURE in af
+    val auto = movable && Keys.CONTROL_AF_MODE_AUTO in af
+    val trigger = (auto || continuous) && CaptureRequest.CONTROL_AF_TRIGGER in keys
+    fun regions(key: Keys.Key<Int>, request: CaptureRequest.Key<*>) =
+        if (request in keys) get(key)?.coerceAtLeast(0) ?: 0 else 0
+
+    return ManualCapabilities(
+        physicalIso = CaptureRequest.SENSOR_SENSITIVITY in overrides,
+        physicalExposure = CaptureRequest.SENSOR_EXPOSURE_TIME in overrides,
+        physicalFrameDuration = CaptureRequest.SENSOR_FRAME_DURATION in overrides,
+        colorTemperatureRange = if (Build.VERSION.SDK_INT >= 36 &&
+            CaptureRequest.COLOR_CORRECTION_COLOR_TEMPERATURE in keys &&
+            CaptureRequest.COLOR_CORRECTION_COLOR_TINT in keys &&
+            get(Keys.COLOR_CORRECTION_AVAILABLE_MODES)?.contains(Keys.COLOR_CORRECTION_MODE_CCT) == true
+        ) get(Keys.COLOR_CORRECTION_COLOR_TEMPERATURE_RANGE)?.let { it.lower..it.upper } else null,
+        supportsManualSensor = Keys.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities &&
+            Keys.CONTROL_AE_MODE_OFF in ae && CaptureRequest.CONTROL_AE_MODE in keys &&
+            CaptureRequest.SENSOR_SENSITIVITY in keys && CaptureRequest.SENSOR_EXPOSURE_TIME in keys,
+        isoRange = get(Keys.SENSOR_INFO_SENSITIVITY_RANGE)?.takeIf { it.lower > 0 }?.let { it.lower..it.upper },
+        exposureTimeRangeNs = get(Keys.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.takeIf { it.lower > 0L }
+            ?.let { it.lower..it.upper },
+        minFocusDistance = minimum,
+        hyperfocalDistance = get(Keys.LENS_INFO_HYPERFOCAL_DISTANCE)?.takeIf { it.isFinite() && it >= 0f },
+        aeCompensationRange = get(Keys.CONTROL_AE_COMPENSATION_RANGE)
+            ?.takeIf { CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION in keys }?.let { it.lower..it.upper },
+        aeCompensationStep = get(Keys.CONTROL_AE_COMPENSATION_STEP)?.toFloat()?.takeIf { it.isFinite() },
+        maxAeRegions = regions(Keys.CONTROL_MAX_REGIONS_AE, CaptureRequest.CONTROL_AE_REGIONS),
+        maxAfRegions = if (trigger) regions(Keys.CONTROL_MAX_REGIONS_AF, CaptureRequest.CONTROL_AF_REGIONS) else 0,
+        supportsManualFocus = movable && Keys.CONTROL_AF_MODE_OFF in af && CaptureRequest.LENS_FOCUS_DISTANCE in keys,
+        supportsManualWb = Keys.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capabilities &&
+            Keys.CONTROL_AWB_MODE_OFF in awb && CaptureRequest.CONTROL_AWB_MODE in keys &&
+            CaptureRequest.COLOR_CORRECTION_MODE in keys && CaptureRequest.COLOR_CORRECTION_GAINS in keys &&
+            CaptureRequest.COLOR_CORRECTION_TRANSFORM in keys,
+        supportsAutoWb = Keys.CONTROL_AWB_MODE_AUTO in awb && CaptureRequest.CONTROL_AWB_MODE in keys,
+        supportsAeLock = get(Keys.CONTROL_AE_LOCK_AVAILABLE) == true && CaptureRequest.CONTROL_AE_LOCK in keys,
+        supportsAfLock = trigger,
+        supportsContinuousAf = continuous,
+        supportsAutoAf = auto,
+    )
 }

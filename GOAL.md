@@ -10,13 +10,13 @@
 - [x] Barebones viewfinder + live `CAM_VERIFY` overlay showing active Camera ID, physical ID, focal length, and sensor array size.
 
 ## Phase 2: Full Manual 3A & Sensor Controls
-- [ ] Manual ISO, Shutter Speed, Focus Distance, White Balance (Kelvin + Tint), Exposure Compensation, and AE/AF Lock.
-- [ ] Tap-to-focus / tap-to-meter with `MeteringRectangle`.
-- [ ] Live hardware telemetry HUD displaying actual `TotalCaptureResult` ISO, shutter, and focus values (proving the sensor obeys manual requests).
+- [x] Manual ISO, Shutter Speed, Focus Distance, White Balance (Kelvin + Tint), Exposure Compensation, and AE/AF Lock.
+- [x] Tap-to-focus / tap-to-meter with `MeteringRectangle`.
+- [x] Live hardware telemetry HUD displaying actual `TotalCaptureResult` ISO, shutter, and focus values (proving the sensor obeys manual requests).
 
 ## Phase 3: Stills & Burst Capture
-- [ ] Clean single-frame `RAW_SENSOR` DNG capture (`DngCreator`) + optional clean non-HDR+ JPEG/HEIF.
-- [ ] **Burst RAW Capture:** High-speed ring-buffered DNG capture with bounded background disk writer so the viewfinder never drops frames or OOMs.
+- [x] Clean single-frame `RAW_SENSOR` DNG capture (`DngCreator`) + optional clean non-HDR+ JPEG/HEIF.
+- [x] **Burst RAW Capture:** High-speed ring-buffered DNG capture with bounded background disk writer so the viewfinder never drops frames or OOMs.
 
 ## Phase 4: Pro Video, Open Gate & Pro Audio
 - [ ] Independent video pipeline (bypassing stock camera profiles) with selectable **resolution, frame rate, and custom video bitrate** (e.g., 20 Mbps to 200+ Mbps).
