@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -48,6 +50,7 @@ import dev.iris.camera.Dimensions
 import dev.iris.camera.MicSource
 import dev.iris.camera.RecordingPhase
 import dev.iris.camera.VideoCapabilities
+import dev.iris.camera.VideoPipelineMode
 import dev.iris.camera.VideoStatus
 import java.math.BigDecimal
 import java.util.Locale
@@ -65,7 +68,7 @@ private fun Int.kbps() = "${this / 1000} kbps"
 private fun ColorProfile.label() = when (this) {
     ColorProfile.REC_709 -> "Rec. 709"
     ColorProfile.HLG_10BIT -> "HLG 10-bit"
-    ColorProfile.LOG -> "LOG"
+    ColorProfile.LOG -> "S-Log3"
 }
 
 @Composable
@@ -86,16 +89,27 @@ internal fun ModeSwitcher(mode: CameraMode, enabled: Boolean, send: (CameraInten
 }
 
 @Composable
-private fun Pill(title: String, value: String, enabled: Boolean, highlight: Boolean = false, open: () -> Unit) {
-    Box(Modifier.semantics { contentDescription = title; stateDescription = value }
+internal fun Pill(
+    title: String, value: String, enabled: Boolean, highlight: Boolean = false,
+    badge: String? = null, open: () -> Unit,
+) {
+    Box(Modifier.semantics { contentDescription = title; stateDescription = listOfNotNull(value, badge).joinToString(" · ") }
         .clickable(enabled, role = Role.Button, onClick = open)
         .sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        BasicText(value, Modifier.background(Panel, PillShape).padding(horizontal = 10.dp, vertical = 6.dp),
-            style = Label.copy(color = when {
-                highlight -> Accent
-                enabled -> Color.White
-                else -> Color.LightGray
-            }))
+        Row(Modifier.background(Color.Black, PillShape)
+            .border(1.dp, if (highlight) Accent else Color.DarkGray, PillShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BasicText(value, if (badge != null) Modifier.widthIn(max = 132.dp) else Modifier,
+                maxLines = if (badge == null) 2 else 1, overflow = TextOverflow.Ellipsis,
+                style = Label.copy(color = when {
+                    highlight -> Accent
+                    enabled -> Color.White
+                    else -> Color.LightGray
+                }))
+            if (badge != null) BasicText(badge, Modifier.background(Accent, RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp, vertical = 2.dp), style = Label.copy(color = Color.Black, fontSize = 10.sp))
+        }
     }
 }
 
@@ -109,9 +123,10 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
     val option = settings.option
     val idle = status.phase == RecordingPhase.IDLE
     var picker by remember(caps, settings, idle) { mutableStateOf<Picker?>(null) }
-    val sizes = remember(caps) { caps.options.distinctBy { it.size }.sortedByDescending { it.openGate } }
-    val combinations = remember(caps, option.size) {
-        caps.options.filter { it.size == option.size }.map { it.profile to it.fps }.distinct()
+    val options = remember(caps, option.pipeline) { caps.options.filter { it.pipeline == option.pipeline } }
+    val sizes = remember(options) { options.distinctBy { it.size }.sortedByDescending { it.openGate } }
+    val combinations = remember(options, option.size) {
+        options.filter { it.size == option.size }.map { it.profile to it.fps }.distinct()
     }
     val rates = remember(combinations) { combinations.map { it.second }.distinct().sorted() }
     val profiles = remember(combinations) { combinations.map { it.first }.distinct() }
@@ -128,9 +143,9 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
             ColorProfile.REC_709 -> "709"
             ColorProfile.HLG_10BIT -> "HLG"
             ColorProfile.LOG -> when (status.logAccepted) {
-                true -> "LOG"
-                false -> "LOG rejected"
-                null -> "LOG ?"
+                true -> "S-Log3"
+                false -> "S-Log3 failed"
+                null -> "S-Log3 …"
             }
         }
         Pill(Picker.PROFILE.title, profile, idle && profiles.size > 1) { picker = Picker.PROFILE }
@@ -164,7 +179,7 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
 }
 
 @Composable
-private fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().background(Color(0xFF111111), RoundedCornerShape(18.dp))
             .padding(12.dp)) {
@@ -180,14 +195,14 @@ private fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composabl
 }
 
 @Composable
-private fun Choice(label: String, active: Boolean, note: String? = null, onClick: () -> Unit) {
+internal fun Choice(label: String, active: Boolean, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth().semantics { contentDescription = label }
-        .selectable(active, role = Role.RadioButton, onClick = onClick)
+        .selectable(active, enabled = enabled, role = Role.RadioButton, onClick = onClick)
         .sizeIn(minHeight = 48.dp)
         .background(if (active) Panel else Color.Transparent, RoundedCornerShape(12.dp))
         .padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
         Column {
-            BasicText(label, style = Label.copy(color = if (active) Accent else Color.White,
+            BasicText(label, style = Label.copy(color = if (!enabled) Color.Gray else if (active) Accent else Color.White,
                 fontSize = 15.sp, textAlign = TextAlign.Start))
             if (note != null) BasicText(note, style = Label.copy(color = Accent, textAlign = TextAlign.Start))
         }
@@ -195,7 +210,7 @@ private fun Choice(label: String, active: Boolean, note: String? = null, onClick
 }
 
 @Composable
-private fun Group(title: String, choices: @Composable () -> Unit) {
+internal fun Group(title: String, choices: @Composable () -> Unit) {
     Column(Modifier.selectableGroup()) {
         BasicText(title, Modifier.padding(start = 10.dp, top = 10.dp), style = Label.copy(color = Color.LightGray))
         choices()
@@ -273,9 +288,20 @@ internal fun RecordBar(caps: VideoCapabilities, status: VideoStatus, ready: Bool
     }
 }
 
+internal fun VideoPipelineMode.label(main10: Boolean) = when (this) {
+    VideoPipelineMode.RAW_ISP -> "RAW ISP"
+    VideoPipelineMode.CLEAN_GPU -> if (main10) "CLEAN 10-BIT" else "CLEAN GPU"
+}
+
 internal fun VideoStatus.readout(): String? = buildList {
+    val live = gpu
+    if (live != null) {
+        add("Live ${live.pipeline.label(false)} · ${live.outputBits}-bit · ${live.output.label()} · ${live.dropped} dropped")
+    } else settings?.option?.let { option ->
+        add("Target ${option.pipeline.label(option.main10)} · ${option.size.label()}")
+    }
     if (settings?.option?.profile == ColorProfile.LOG && logAccepted != true) {
-        add(if (logAccepted == false) "LOG curve rejected" else "LOG curve unconfirmed")
+        add(if (logAccepted == false) "S-Log3 unavailable" else "Waiting for S-Log3 preview")
     }
     actual?.let { output ->
         val codec = output.mime.substringAfter('/').uppercase()

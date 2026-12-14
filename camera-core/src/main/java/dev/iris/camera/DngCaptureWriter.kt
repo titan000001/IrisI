@@ -29,6 +29,7 @@ internal class DngCaptureWriter(
     context: Context,
     private val reader: ImageReader,
     private val characteristics: CameraCharacteristics,
+    private val captures: CaptureBridge,
     private val onSaved: (SavedCapture) -> Unit,
     private val onDropped: (String) -> Unit,
 ) : AutoCloseable {
@@ -135,12 +136,17 @@ internal class DngCaptureWriter(
             result[CaptureResult.SENSOR_EXPOSURE_TIME], shot.physicalId)
         Log.i(VERIFY, "Saved file=${saved.path} bytes=${saved.bytes} dimensions=${saved.dimensions.width}x${saved.dimensions.height} " +
             "iso=${saved.iso} exposureTimeNs=${saved.exposureTimeNs} activePhysicalId=${saved.activePhysicalId} " +
-            "timestampNs=${image.timestamp} frameDurationNs=${result[CaptureResult.SENSOR_FRAME_DURATION]} rotation=${shot.rotation}")
+            "dngDirect=$raw timestampNs=${image.timestamp} frameDurationNs=${result[CaptureResult.SENSOR_FRAME_DURATION]} rotation=${shot.rotation}")
         return saved
     }
 
     private fun writeJpeg(stream: FileOutputStream, image: Image): Dimensions {
-        val data = image.planes.single().buffer.duplicate()
+        val source = image.planes.single().buffer.duplicate()
+        val look = captures.looks
+        val data = if (look.bakeFor(ColorProfile.REC_709)) {
+            val bytes = ByteArray(source.remaining()).also { source.get(it) }
+            java.nio.ByteBuffer.wrap(requireNotNull(captures.renderer).gradeJpeg(bytes, look))
+        } else source
         while (data.hasRemaining()) check(stream.channel.write(data) > 0) { "Incomplete JPEG" }
         // JPEG_ORIENTATION can rotate encoded pixels without changing Image.width/height.
         stream.channel.position(0)

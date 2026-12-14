@@ -146,7 +146,7 @@ internal object EncodedVideoInspection {
     }
 
     fun inspect(fd: FileDescriptor, filename: String, settings: VideoSettings,
-                logAccepted: Boolean = false): EncoderTelemetry {
+                logAccepted: Boolean, orientation: Int): EncoderTelemetry {
         val (video, audio) = tracks(fd)
         Log.i(VERIFY, "MP4 file=$filename videoTrack=${video.format} audioTrack=${audio.format}")
         val option = settings.option
@@ -157,10 +157,12 @@ internal object EncodedVideoInspection {
         val (offset, luma) = verifyFrames(video.durationUs, hlg) {
             sample(fd, video.firstUs + it, actual.size)
         }
+        val expected = (video.durationUs * option.fps / 1_000_000.0).roundToInt()
+        val dropped = (expected - video.count).coerceAtLeast(0)
         val nonBlack = luma.passes(hlg)
-        Log.i(VERIFY, "Inspection file=$filename requested=${option.profile} gate=${option.openGate} " +
+        Log.i(VERIFY, "Inspection file=$filename pipeline=${option.pipeline} requested=${option.profile} gate=${option.openGate} " +
             "requestedBps=${settings.bitrate} measuredBps=${video.bitrate} " +
-            "durationUs=${video.durationUs} frames=${video.count} fps=${video.rate} " +
+            "durationUs=${video.durationUs} frames=${video.count} dropped=$dropped fps=${video.rate} " +
             "width=${actual.size.width} height=${actual.size.height} codec=${actual.mime} " +
             "bits=${actual.bitDepth} chromaBits=${sequence?.chromaBits} colorStandard=${actual.colorStandard} " +
             "transfer=${actual.colorTransfer} range=${video.format.int(MediaFormat.KEY_COLOR_RANGE)} " +
@@ -169,7 +171,13 @@ internal object EncodedVideoInspection {
             "audioRequestedBps=${settings.audio.bitrate} audioMeasuredBps=${audio.bitrate} " +
             "audioTrackBps=${audio.format.int(MediaFormat.KEY_BIT_RATE)} videoTrackBps=${video.format.int(MediaFormat.KEY_BIT_RATE)} " +
             "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs}")
-        require(VideoOutputGeometry.matches(option.size, actual.size)) { "Encoded size changed to ${actual.size}" }
+        val rotation = video.format.int(MediaFormat.KEY_ROTATION) ?: 0
+        val sarW = video.format.int("sar-width") ?: 1
+        val sarH = video.format.int("sar-height") ?: 1
+        Log.i(VERIFY, "MP4 geometry ${option.pipeline} ${VideoCrop.center(option.inputSize, actual.size)} " +
+            "rotation-degrees=$rotation SAR=$sarW/$sarH")
+        require(rotation == orientation && sarW == sarH && sarW > 0) { "MP4 orientation or pixel aspect changed" }
+        require(option.size == actual.size) { "Encoded size changed to ${actual.size}" }
         require(actual.mime == option.mime) { "Unexpected codec ${actual.mime}" }
         if (actual.mime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
             require(sequence != null && Dimensions(sequence.width, sequence.height) == actual.size) {
@@ -177,7 +185,7 @@ internal object EncodedVideoInspection {
             }
             require(sequence.lumaBits == sequence.chromaBits) { "HEVC precision mismatch" }
         }
-        require(actual.bitDepth == if (option.profile == ColorProfile.HLG_10BIT) 10 else 8) {
+        require(actual.bitDepth == if (option.main10) 10 else 8) {
             "Encoded precision unconfirmed for ${option.profile}"
         }
         require(actual.profile == option.profile) { "Unverified color profile ${option.profile}" }

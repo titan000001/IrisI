@@ -36,8 +36,8 @@ import kotlinx.coroutines.sync.Mutex
 
 internal const val VERIFY = "CAM_VERIFY"
 
-class CameraSessionController(context: Context) : AutoCloseable {
-    private val captures = CaptureBridge()
+class CameraSessionController(context: Context, private val renderer: RenderEngine? = null) : AutoCloseable {
+    private val captures = CaptureBridge(renderer)
     private val manager = context.getSystemService(CameraManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engine = SessionEngine<Surface>(
@@ -47,7 +47,7 @@ class CameraSessionController(context: Context) : AutoCloseable {
             text.chunked(2500).forEachIndexed { index, part -> Log.i(VERIFY, "[$index] $part") }
         },
         captures = captures,
-        videoStream = VideoRecorder(context.applicationContext, manager)::stream,
+        videoStream = VideoRecorder(context.applicationContext, manager, captures)::stream,
     )
     val state: StateFlow<CameraState> = engine.state
 
@@ -61,6 +61,7 @@ class CameraSessionController(context: Context) : AutoCloseable {
             is CameraIntent.Control -> engine.control(intent)
             is CameraIntent.Capture -> engine.capture(intent)
             is CameraIntent.Video -> engine.video(intent)
+            is CameraIntent.Look -> engine.look(intent)
         }
     }
 
@@ -240,7 +241,8 @@ internal class ManualRequests(
 }
 
 /** A callback can only publish to the stream which registered it. */
-internal class CaptureBridge {
+internal class CaptureBridge(val renderer: RenderEngine? = null) {
+    @Volatile var looks = LookSettings()
     private var owner: StillSession? = null
     lateinit var publish: (CaptureStatus) -> Unit
 
@@ -336,7 +338,7 @@ internal class StillSession(
         val reader = ImageReader.newInstance(size.width, size.height, format, capacity)
         try {
             val config = OutputConfiguration(reader.surface).apply { physicalId?.let { setPhysicalCameraId(it) } }
-            val writer = DngCaptureWriter(context, reader, chars,
+            val writer = DngCaptureWriter(context, reader, chars, captures,
                 { saved -> queue.execute { finish(saved, null) } },
                 { reason -> queue.execute { finish(null, reason) } })
             stills[format] = Output(config, writer)

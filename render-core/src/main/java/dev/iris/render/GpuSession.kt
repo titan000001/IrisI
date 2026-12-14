@@ -1,0 +1,185 @@
+package dev.iris.render
+
+import android.content.res.AssetManager
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.Surface
+import dev.iris.camera.*
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/** The GL looper serializes input, preview, codec swaps and the encoder EOS barrier. */
+internal class GpuSession(
+    private val plan: RenderPlan, assets: AssetManager, private val load: (LutAsset) -> CubeLut,
+) : RenderSession {
+    private val thread = HandlerThread("Iris-GL").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val pending = AtomicInteger()
+    private val rejected = AtomicLong()
+    private val pipeline = plan.option?.pipeline ?: VideoPipelineMode.CLEAN_GPU
+    private val profile = plan.option?.profile ?: ColorProfile.REC_709
+    private val egl = EglOutputs()
+    private lateinit var shader: GradeProgram
+    private var packed: P010Output? = null
+    private var codecDrops = 0L
+    private var texture: SurfaceTexture? = null
+    override var cameraSurface: Surface? = null
+        private set
+    @Volatile private var closed = false
+    @Volatile private var error: Throwable? = null
+    private var startNs = Long.MAX_VALUE
+    private var lastTimestamp = 0L
+    private var submitted = 0L
+    private var gaps = 0L
+    private var frameMs = 0f
+    private var reportedNs = 0L
+    private var baked = false
+
+    init {
+        try {
+            sync {
+                egl.init(plan)
+                shader = GradeProgram(plan, assets)
+                packed = plan.p010?.let { P010Output(assets, requireNotNull(plan.option), it) }
+                if (pipeline == VideoPipelineMode.CLEAN_GPU) {
+                    val stream = shader.cameraTexture()
+                    texture = stream
+                    cameraSurface = Surface(stream)
+                    stream.setOnFrameAvailableListener({
+                        if (!closed && error == null) guarded {
+                            val now = System.nanoTime()
+                            shader.upload(stream)
+                            draw(stream.timestamp + plan.cleanTimestampOffsetNs, now)
+                        }
+                    }, handler)
+                }
+            }
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    private fun <T> sync(action: () -> T): T {
+        val task = FutureTask<T> { action() }
+        check(handler.post(task)) { "Render thread closed" }
+        return task.get(8, TimeUnit.SECONDS)
+    }
+
+    private inline fun guarded(action: () -> Unit) {
+        try {
+            action()
+        } catch (failure: Throwable) {
+            error = failure
+            Log.e(VERIFY, "GPU $pipeline failed", failure)
+        }
+    }
+
+    @Synchronized override fun submitRaw(frame: BayerFrame) {
+        if (closed || error != null || pending.get() >= 2) {
+            rejected.incrementAndGet()
+            frame.close()
+            return
+        }
+        pending.incrementAndGet()
+        val accepted = handler.post {
+            guarded {
+                val now = System.nanoTime()
+                try {
+                    frame.use {
+                        if (closed || error != null) return@guarded
+                        shader.upload(frame)
+                    }
+                } finally {
+                    pending.decrementAndGet()
+                }
+                draw(frame.timestampNs, now)
+            }
+        }
+        if (!accepted) {
+            pending.decrementAndGet()
+            frame.close()
+        }
+    }
+
+    private fun draw(timestamp: Long, now: Long) {
+        if (timestamp <= lastTimestamp) return
+        val looks = plan.looks()
+        shader.select(looks.activeLut, load)
+        baked = looks.bakeFor(profile)
+        if (lastTimestamp != 0L) {
+            val fps = plan.option?.fps ?: 0
+            val intervals = ((timestamp - lastTimestamp) * fps + 500_000_000L) / 1_000_000_000L
+            gaps += (intervals - 1).coerceAtLeast(0)
+        }
+        lastTimestamp = timestamp
+        if (timestamp >= startNs) {
+            val pack = packed
+            if (pack != null) {
+                if (pack.submit(shader, baked, submitted == 0L, timestamp)) submitted++ else codecDrops++
+            } else {
+                egl.bind(true)
+                shader.draw(true, baked, submitted == 0L)
+                egl.swap(timestamp)
+                submitted++
+                egl.bind(false)
+            }
+        }
+        shader.draw(false, looks.activeLut != null)
+        egl.swap()
+        frameMs = (System.nanoTime() - now) / 1e6f
+        if (now - reportedNs >= 250_000_000L || reportedNs == 0L) {
+            val stats = stats()
+            if (reportedNs == 0L) Log.i(VERIFY, "GPU first frame $stats timestampNs=$timestamp")
+            reportedNs = now
+            plan.onStats(stats)
+        }
+    }
+
+    private fun stats() = GpuTelemetry(pipeline, plan.option?.inputSize ?: plan.preview.size,
+        plan.option?.size ?: plan.preview.size, submitted, maxOf(gaps, rejected.get()) + codecDrops,
+        frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp)
+
+    override fun checkHealth() {
+        error?.let { throw IllegalStateException("GPU $pipeline failed: " + it.message, it) }
+    }
+
+    override fun beginRecording() = sync {
+        checkHealth()
+        check((plan.encoder != null || packed != null) && startNs == Long.MAX_VALUE)
+        codecDrops = 0L
+        startNs = System.nanoTime()
+        lastTimestamp = 0L
+        gaps = 0L
+        submitted = 0L
+        rejected.set(0)
+        reportedNs = 0L
+    }
+
+    override fun endRecording() = sync {
+        startNs = Long.MAX_VALUE
+        checkHealth()
+        stats().also { Log.i(VERIFY, "GPU EOS $it") }
+    }
+
+    override fun close() {
+        synchronized(this) {
+            if (closed) return
+            closed = true
+        }
+        try {
+            sync {
+                texture?.setOnFrameAvailableListener(null)
+                cameraSurface?.release()
+                texture?.release()
+                egl.close()
+            }
+        } finally {
+            thread.quitSafely()
+        }
+    }
+}

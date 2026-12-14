@@ -12,7 +12,9 @@ internal fun VideoCapabilities.resolve(
     val size = (intent as? CameraIntent.SetVideoSize)?.size ?: old?.size
     val profile = (intent as? CameraIntent.SetProfile)?.profile ?: old?.profile ?: ColorProfile.REC_709
     val fps = (intent as? CameraIntent.SetFrameRate)?.fps ?: old?.fps ?: 30
-    val option = options.minWith(compareBy<VideoOption> { size != null && it.size != size }
+    val pipeline = (intent as? CameraIntent.SetPipeline)?.pipeline ?: old?.pipeline ?: VideoPipelineMode.CLEAN_GPU
+    val option = options.minWith(compareBy<VideoOption> { it.pipeline != pipeline }
+        .thenBy { size != null && it.size != size }
         .thenBy { intent is CameraIntent.SetFrameRate && it.fps != fps }
         .thenBy { it.profile != profile }
         .thenBy { it.profile != ColorProfile.REC_709 }
@@ -47,7 +49,8 @@ private fun AudioCapabilities.resolve(old: AudioSettings, intent: CameraIntent.V
 /** Retry preview sizes and equivalent physical routes, never downgrade a recording target. */
 internal fun VideoSettings.previewPlans(capabilities: VideoCapabilities): List<Pair<VideoOption, Dimensions>> {
     val equivalents = capabilities.options.filter {
-        it.size == option.size && it.profile == option.profile && it.fps == option.fps &&
+        it.pipeline == option.pipeline && it.main10 == option.main10 &&
+            it.size == option.size && it.profile == option.profile && it.fps == option.fps &&
             it.openGate == option.openGate && it.mime == option.mime && bitrate in it.bitrateRange
     }.sortedBy { it != option }
     val routes = equivalents.map { candidate ->

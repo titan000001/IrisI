@@ -125,6 +125,8 @@ class Manual3AMathTest {
     @Test fun zoomAndStreamAspectBoundTheWholeRegionInsideVisibleSensorCrop() {
         val stream = preview.copy(size = Dimensions(1600, 900))
         val corner = tap.copy(viewSize = stream.size, x = 1f, y = 1f)
+        val fallback = preview.copy(outputSize = stream.size)
+        assertEquals(Manual3AMath.area(corner, stream, sensor, 1f), Manual3AMath.area(corner, fallback, sensor, 1f))
         assertEquals(MeteringArea(3775, 2400, 225), Manual3AMath.area(corner, stream, sensor, 1f))
         assertEquals(MeteringArea(2888, 1950, 112), Manual3AMath.area(corner, stream, sensor, 2f))
         assertEquals(MeteringArea(1425, 1425, 150), Manual3AMath.area(tap, preview, sensor, 2f))

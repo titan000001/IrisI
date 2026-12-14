@@ -77,14 +77,15 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
         val video = state.mode == CameraMode.VIDEO
-        val status = if (video) listOfNotNull(state.video.error, state.message, state.video.readout(),
+        val status = if (video) listOfNotNull(state.lookError, state.video.error, state.message, state.video.readout(),
             state.telemetry?.readout(lens, compact = true)).joinToString("\n")
-        else listOfNotNull(state.capture.error, state.telemetry?.readout(lens), state.message,
+        else listOfNotNull(state.lookError, state.capture.error, state.telemetry?.readout(lens), state.message,
             state.capture.savedReadout()).joinToString("\n")
         Box(Modifier.fillMaxSize().padding(end = panel), contentAlignment = Alignment.Center) {
             state.preview?.let { Preview(it, state, onIntent) }
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (state.gpuAvailable && lens != null) LookPills(state, onIntent)
             if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (status.isNotBlank()) {
@@ -328,12 +329,13 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
             else -> 0
         }
     }
-    // SurfaceView handles the camera buffer transform. Only swap the layout axes.
+    // Fit the rotated output, even on a fallback holder with a different aspect.
     val sensor = spec.sensorOrientation
     val display = if (spec.facing == Facing.FRONT) -rotation else rotation
     val swap = sensor != null && (sensor - display) % 180 != 0
     val size = spec.size
-    val ratio = if (swap) size.height.toFloat() / size.width else size.width.toFloat() / size.height
+    val (w, h) = spec.framing
+    val ratio = if (swap) h.toFloat() / w else w.toFloat() / h
     Box(Modifier.aspectRatio(ratio)) {
         key(size) {
             AndroidView(

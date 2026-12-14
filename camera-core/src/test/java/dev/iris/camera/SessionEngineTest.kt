@@ -23,6 +23,36 @@ class SessionEngineTest {
 
     private fun frame(id: String) = CameraTelemetry(id, null, null, null, null)
 
+    @Test fun rejectedRawPreviewReturnsToCleanWithoutStartingATake() = runTest {
+        val lens = direct.lenses.first()
+        val clean = VideoOption(size, false, 30, ColorProfile.REC_709, "encoder", "video/hevc",
+            1..100_000_000, lens.routes.first(), main10 = true)
+        val raw = clean.copy(pipeline = VideoPipelineMode.RAW_ISP)
+        val caps = VideoCapabilities(listOf(raw, clean), audio = AudioCapabilities(
+            sources = listOf(MicSource.MIC), sampleRates = listOf(48_000), bitrates = listOf(192_000)))
+        val map = direct.copy(lenses = listOf(lens.copy(video = caps)))
+        val opened = mutableListOf<VideoPipelineMode>()
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { _, _, _, _, _, _, _ -> awaitCancellation() }, {},
+            videoStream = { _, _, _, _, _, take, session, report ->
+                opened += take.option.pipeline
+                check(take.option.pipeline != VideoPipelineMode.RAW_ISP) { "Rejected by sensor" }
+                assertTrue(!session.requested)
+                report(frame(lens.key))
+                awaitCancellation()
+            })
+        engine.start()
+        engine.attach("display", size, 1)
+        engine.video(CameraIntent.SetMode(CameraMode.VIDEO))
+        runCurrent()
+        engine.video(CameraIntent.SetPipeline(VideoPipelineMode.RAW_ISP))
+        runCurrent()
+        assertEquals(listOf(clean.pipeline, raw.pipeline, clean.pipeline), opened)
+        assertEquals(CameraPhase.STREAMING, engine.state.value.phase)
+        assertEquals(clean, engine.state.value.video.settings?.option)
+        assertTrue(engine.state.value.video.error?.contains("RAW ISP") == true)
+    }
+
     @Test fun twentyRapidSelectionsAwaitClosureAndFinishOnLatestLens() = runTest {
         val opened = mutableListOf<String>()
         val closed = mutableListOf<String>()

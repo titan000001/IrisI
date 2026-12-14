@@ -24,6 +24,23 @@ class VideoSelectionTest {
         base.copy(size = native, openGate = true, bitrateRange = 1..40_000_000),
     ), audio = audio)
 
+    @Test fun pipelineIsExplicitAndPreviewRetriesNeverCrossIt() {
+        val raw = base.copy(pipeline = VideoPipelineMode.RAW_ISP, inputSize = native)
+        val both = caps.copy(options = listOf(raw) + caps.options)
+        val start = both.resolve(null)!!
+        assertEquals(base, start.option)
+        val selected = both.resolve(start, CameraIntent.SetPipeline(raw.pipeline))!!
+        assertEquals(raw, selected.option)
+        assertTrue(selected.previewPlans(both).all { it.first == raw })
+        assertEquals(base, caps.resolve(selected)!!.option)
+    }
+
+    @Test fun bakingIsOptInAndRestrictedToDisplayReferredOutput() {
+        val look = LookSettings(LutAsset("test", "Test", "test.cube"))
+        assertFalse(look.bakeFor(ColorProfile.REC_709))
+        assertEquals(listOf(ColorProfile.REC_709), ColorProfile.entries.filter(look.copy(lutBakeIn = true)::bakeFor))
+    }
+
     @Test fun selectionUsesAdmittedCombinationsAndReclampsBitrate() {
         val start = caps.resolve(null)!!
         assertEquals(base, start.option)

@@ -41,6 +41,7 @@ internal class ProAudioEngine(context: Context, private val settings: AudioSetti
     private var queuedFrames = 0L
     private var lastReadNs = System.nanoTime()
     private var lastMeterRecording: Boolean? = null
+    private var lastMeterLogNs = 0L
 
     @SuppressLint("MissingPermission")
     private fun open(): AudioRecord {
@@ -102,11 +103,12 @@ internal class ProAudioEngine(context: Context, private val settings: AudioSetti
                 val routed = input.routedDevice?.id
                 Log.i(VERIFY, "Recording microphone requested=$settings routed=$routed channels=$channels")
                 check(device == null || routed == device.id) { "Selected microphone route unconfirmed" }
-                // Match Camera2's MONOTONIC encoder surface. Ignore impossible HAL frame counters.
+                // Match the renderer's MONOTONIC presentation timestamps. Ignore impossible HAL counters.
                 val clock = now - frames * 1_000_000_000L / rate
                 val anchor = if (input.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS)
                     stamp.nanoTime + (readFrames - stamp.framePosition) * 1_000_000_000L / rate else clock
                 firstPtsUs = (anchor.takeIf { abs(it - clock) < 500_000_000L } ?: clock) / 1000
+                Log.i(VERIFY, "PCM firstPtsUs=$firstPtsUs readFrames=$readFrames clockDeltaUs=${(anchor - clock) / 1000}")
             }
             val index = codec.dequeueInputBuffer(20_000)
             check(index >= 0) { "AAC input stalled" }
@@ -130,9 +132,10 @@ internal class ProAudioEngine(context: Context, private val settings: AudioSetti
                 AudioLevel(db(peaks[c].toDouble()), db(sqrt(power[c] / windowFrames)))
             }
             val recording = codec != null
-            if (lastMeterRecording != recording) {
+            if (lastMeterRecording != recording || now - lastMeterLogNs >= 1_000_000_000L) {
                 Log.i(VERIFY, "PCM meter recording=$recording rate=$rate channels=$channels levels=$reading")
                 lastMeterRecording = recording
+                lastMeterLogNs = now
             }
             levels(reading)
             windowFrames = 0
@@ -140,6 +143,8 @@ internal class ProAudioEngine(context: Context, private val settings: AudioSetti
             power.fill(0.0)
         }
     }
+
+    val capturedUntilUs get() = nextPtsUs()
 
     fun finish(codec: MediaCodec) {
         val index = codec.dequeueInputBuffer(250_000)

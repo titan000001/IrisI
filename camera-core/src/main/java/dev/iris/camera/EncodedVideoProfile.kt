@@ -3,7 +3,7 @@ package dev.iris.camera
 
 import android.media.MediaFormat
 
-/** LOG uses the SDR carrier. Its identity additionally requires an observed ISP curve. */
+/** LOG uses the SDR carrier. Its identity additionally requires a confirmed GPU grade. */
 internal data class EncodedVideoProfile(val standard: Int, val transfer: Int) {
     companion object {
         val sdr = EncodedVideoProfile(MediaFormat.COLOR_STANDARD_BT709, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)

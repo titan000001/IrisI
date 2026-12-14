@@ -94,7 +94,7 @@ internal object Manual3AMath {
         val orientation = preview.sensorOrientation ?: return null
         val front = preview.facing == Facing.FRONT
         val rotation = (orientation + (if (front) point.displayRotation else -point.displayRotation) + 360) % 360
-        val (width, height) = preview.size
+        val (width, height) = preview.framing
         val swap = rotation == 90 || rotation == 270
         val imageW = if (swap) height else width
         val imageH = if (swap) width else height

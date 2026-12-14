@@ -1,0 +1,73 @@
+package dev.iris.camera
+
+import android.net.Uri
+import android.view.Surface
+import java.nio.ByteBuffer
+
+data class LutAsset(val id: String, val name: String, val path: String)
+data class LookSettings(
+    val activeLut: LutAsset? = null,
+    val lutBakeIn: Boolean = false,
+    val crispness: Boolean = false,
+) {
+    fun bakeFor(profile: ColorProfile) = lutBakeIn && profile == ColorProfile.REC_709 && activeLut != null
+}
+
+data class GpuTelemetry(
+    val pipeline: VideoPipelineMode,
+    val input: Dimensions,
+    val output: Dimensions,
+    val submitted: Long,
+    val dropped: Long,
+    val frameMs: Float,
+    val outputBits: Int,
+    val profile: ColorProfile,
+    val baked: Boolean,
+    val lastTimestampNs: Long = 0L,
+)
+
+/** Read-only plane lease. Black levels use sensor row-major parity order. Gains and shading are
+ * R/G-even/G-odd/B. Matrix maps white-balanced RGB to linear sRGB in row-major order.
+ * Timestamp uses the microphone monotonic clock after exact sensor pairing. */
+class BayerFrame(
+    val plane: ByteBuffer, val rowStrideBytes: Int, val timestampNs: Long,
+    val cfa: BayerPattern, val black: FloatArray, val white: Float, val gains: FloatArray,
+    val matrix: FloatArray, val shading: FloatArray?, val shadingSize: Dimensions?,
+    private val release: () -> Unit,
+) : AutoCloseable {
+    override fun close() = release()
+}
+enum class BayerPattern { RGGB, GRBG, GBRG, BGGR }
+
+/** The display buffer has preview.size. Rotation is the display rotation in degrees. */
+data class RenderPlan(
+    val display: Surface, val preview: PreviewSpec, val rotationDegrees: Int,
+    val option: VideoOption? = null, val encoder: Surface? = null,
+    val looks: () -> LookSettings, val onStats: (GpuTelemetry) -> Unit = {},
+    val cleanTimestampOffsetNs: Long = 0L,
+    val p010: P010Sink? = null,
+)
+
+/** Tightly packed little-endian limited-range P010. Consume before returning. */
+fun interface P010Sink {
+    fun submit(buffer: ByteBuffer, timestampNs: Long): Boolean
+}
+
+interface RenderEngine {
+    fun open(plan: RenderPlan): RenderSession
+    fun catalog(): List<LutAsset>
+    fun importLut(uri: Uri): LutAsset
+    /** Re-encode only explicitly baked JPEGs. Preserve EXIF orientation. */
+    fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray
+}
+
+interface RenderSession : AutoCloseable {
+    val cameraSurface: Surface?
+    /** Always takes ownership, including when a bounded queue discards this frame. */
+    fun submitRaw(frame: BayerFrame)
+    fun checkHealth()
+    /** Gate encoder submissions only. Preview and metering continue. */
+    fun beginRecording()
+    /** Wait for the render queue before signaling encoder EOS. */
+    fun endRecording(): GpuTelemetry
+}

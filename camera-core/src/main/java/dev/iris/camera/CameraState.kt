@@ -10,6 +10,13 @@ sealed interface CameraIntent {
     data class DetachPreview(val token: Long) : CameraIntent
 
     sealed interface Video : CameraIntent
+    data class SetPipeline(val pipeline: VideoPipelineMode) : Video
+    sealed interface Look : CameraIntent
+    data class SelectLut(val lut: LutAsset?) : Look
+    data object PickLut : Look
+    data class ImportLut(val uri: android.net.Uri) : Look
+    data class SetLutBakeIn(val bake: Boolean) : Look
+    data class SetCrispness(val enabled: Boolean) : Look
     data class SetMode(val mode: CameraMode) : Video
     data class SetVideoSize(val size: Dimensions) : Video
     data class SetFrameRate(val fps: Int) : Video
@@ -87,7 +94,10 @@ data class CaptureTelemetry(
     val afMode: String? = null,
 )
 
-data class PreviewSpec(val size: Dimensions, val sensorOrientation: Int?, val facing: Facing)
+data class PreviewSpec(val size: Dimensions, val sensorOrientation: Int?, val facing: Facing,
+                       val outputSize: Dimensions? = null) {
+    val framing get() = outputSize ?: size
+}
 
 data class CameraTelemetry(
     val openedId: String,
@@ -102,6 +112,7 @@ data class CameraTelemetry(
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
 
 enum class CameraMode { PHOTO, VIDEO }
+enum class VideoPipelineMode { RAW_ISP, CLEAN_GPU }
 enum class ColorProfile { REC_709, HLG_10BIT, LOG }
 enum class MicSource { CAMCORDER, MIC, UNPROCESSED }
 enum class RecordingPhase { IDLE, RECORDING, STOPPING }
@@ -120,6 +131,11 @@ data class VideoOption(
     val hlgPreview: Boolean = false,
     val logPoints: Int = 0,
     val previewSizes: List<Dimensions> = route.sizes,
+    val pipeline: VideoPipelineMode = VideoPipelineMode.CLEAN_GPU,
+    val inputSize: Dimensions = size,
+    val halfSize: Boolean = false,
+    val main10: Boolean = profile == ColorProfile.HLG_10BIT,
+    val hlgInput: Boolean = false,
 ) {
     val bitratePresets get() = listOf(20, 35, 50, 75, 100, 125, 150, 200, 250, 300)
         .map { (it * 1_000_000).coerceIn(bitrateRange) }.distinct()
@@ -174,6 +190,7 @@ data class VideoStatus(
     val levels: List<AudioLevel> = emptyList(),
     val actual: EncoderTelemetry? = null,
     val logAccepted: Boolean? = null,
+    val gpu: GpuTelemetry? = null,
     val lastSavedPath: String? = null,
     val error: String? = null,
 )
@@ -227,7 +244,13 @@ data class CameraState(
     val capture: CaptureStatus = CaptureStatus(),
     val mode: CameraMode = CameraMode.PHOTO,
     val video: VideoStatus = VideoStatus(),
+    val looks: LookSettings = LookSettings(),
+    val luts: List<LutAsset> = emptyList(),
+    val lookError: String? = null,
+    val gpuAvailable: Boolean = false,
 ) {
+    val activeLut get() = looks.activeLut
+    val lutBakeIn get() = looks.lutBakeIn
     val detents get() = activeLens?.detents ?: ManualDetents.EMPTY
     val burstLimit get() = capture.burstLimit
     val burstBracketEvStep get() = capture.burstBracketEvStep

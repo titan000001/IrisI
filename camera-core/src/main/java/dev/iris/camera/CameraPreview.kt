@@ -46,12 +46,16 @@ internal class CameraPreview(
     ) {
         check(surface.isValid) { "Preview surface destroyed before open" }
         val owner = Owner()
+        var render: RenderSession? = null
         manager.openCamera(route.cameraId, executor, owner.deviceCallback)
         try {
             val device = withTimeoutOrNull(OPEN_MS) { owner.opened.await() } ?: error("Camera open timed out")
             currentCoroutineContext().ensureActive()
             check(surface.isValid) { "Preview surface destroyed during open" }
-            val session = configure(owner, device, surface, route, lens, preview)
+            render = captures.renderer?.open(RenderPlan(surface, preview, context.previewRotationDegrees(),
+                looks = { captures.looks }))
+            val target = render?.let { requireNotNull(it.cameraSurface) } ?: surface
+            val session = configure(owner, device, target, route, lens, preview)
             val stills = owner.stills
             currentCoroutineContext().ensureActive()
             val callback = object : CameraCaptureSession.CaptureCallback() {
@@ -76,7 +80,7 @@ internal class CameraPreview(
                 if (paused) return false
                 // Rebuild from the template to remove stale gains, regions and sensor keys on AUTO.
                 val builder = requests.builder(device, CameraDevice.TEMPLATE_PREVIEW, next).apply {
-                    addTarget(surface)
+                    addTarget(target)
                     if (route is LensRoute.LogicalZoomRatio) {
                         check(Build.VERSION.SDK_INT >= 30)
                         set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
@@ -147,6 +151,7 @@ internal class CameraPreview(
                         RawCaptureLifecycle.timeoutMs(lens.exposureTimeRangeNs?.last ?: 0L) else 0L
                     result = withTimeoutOrNull(FRAME_MS + allowanceMs) { owner.results.receive() }
                 }
+                render?.checkHealth()
                 val physical = result.physicalResult(route)
                 val frame = result.telemetry(device.id, route, map, physical)
                 requests.observe(physical ?: result, frame.capture)
@@ -178,7 +183,9 @@ internal class CameraPreview(
                 if (next != applied) submit(next)
             }
         } finally {
-            withContext(NonCancellable) { owner.close(route.cameraId) }
+            withContext(NonCancellable) {
+                try { owner.close(route.cameraId) } finally { render?.close() }
+            }
         }
     }
 
@@ -378,4 +385,15 @@ private fun CaptureResult.measuredControls(): CaptureTelemetry {
             else -> mode?.toString()
         },
     )
+}
+
+internal fun Context.previewRotationDegrees(): Int {
+    val display = getSystemService(android.hardware.display.DisplayManager::class.java)
+        .getDisplay(android.view.Display.DEFAULT_DISPLAY)
+    return when (display?.rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
 }

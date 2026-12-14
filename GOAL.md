@@ -19,13 +19,18 @@
 - [x] **Burst RAW Capture:** High-speed ring-buffered DNG capture with bounded background disk writer so the viewfinder never drops frames or OOMs.
 
 ## Phase 4: Pro Video, Open Gate & Pro Audio
-- [ ] Independent video pipeline (bypassing stock camera profiles) with selectable **resolution, frame rate, and custom video bitrate** (e.g., 20 Mbps to 200+ Mbps).
-- [ ] **Open Gate & Binning Modes:** Full-sensor readout / aspect ratio selection where supported by the active sensor.
-- [ ] **Color Profiles:** Rec.709, HLG (10-bit `DynamicRangeProfiles`), and Log profile support (salvaged & hardened from previous work).
-- [ ] **Pro Audio:** Selectable mic source, sample rate, audio bitrate, and live VU meter.
+- [x] Independent video pipeline (bypassing stock camera profiles) with selectable **resolution, frame rate, and custom video bitrate** (e.g., 20 Mbps to 200+ Mbps).
+- [x] **Open Gate & Binning Modes:** Full-sensor readout / aspect ratio selection where supported by the active sensor.
+- [x] **Color Profiles:** Rec.709, HLG (10-bit `DynamicRangeProfiles`), and Log profile support (salvaged & hardened from previous work).
+- [x] **Pro Audio:** Selectable mic source, sample rate, audio bitrate, and live VU meter.
 
 ## Phase 5: GPU Viewfinder, LUTs & Creative Modes
-- [ ] OpenGL ES 3.0 preview pipeline (`render-core`) with `.cube` 3D LUT loader (Preview-Only vs. Bake-In toggle).
+
+### Milestone 5A - RAW video and LUTs
+- [x] RAW ISP and Clean GPU to HEVC Main10 with S-Log3, HLG and Rec.709, live stereo metering and MP4 inspection.
+- [x] OpenGL ES 3.0 preview pipeline (`render-core`) with `.cube` 3D LUT loader (Preview-Only vs. Bake-In toggle).
+
+### Remaining Phase 5 work
 - [ ] Monitoring tools: Live RGB/Luma histogram, highlight zebras, focus peaking, leveler, and frame guides.
 - [ ] **Log Timelapse:** Intervalometer capture directly into Log/Rec.709 video encoder with locked manual exposure/WB.
 - [ ] **Light Painting Mode:** Real-time GPU frame accumulation (lighten/additive blend) with live preview of light trails and clean DNG/JPEG export.

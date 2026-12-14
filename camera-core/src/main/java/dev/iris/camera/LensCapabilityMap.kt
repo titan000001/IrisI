@@ -79,6 +79,9 @@ data class LensCapabilities(
     val video: VideoCapabilities = VideoCapabilities(),
 ) {
     val detents by lazy { ManualDetents.from(this) }
+    val pipelines get() = video.options.map { it.pipeline }.toSet()
+    val rawVideoSizes get() = video.options.filter { it.pipeline == VideoPipelineMode.RAW_ISP }
+        .map { it.inputSize }.distinct()
     val supportsManualSensor get() = manual.supportsManualSensor
     val isoRange get() = manual.isoRange
     val exposureTimeRangeNs get() = manual.exposureTimeRangeNs
@@ -175,10 +178,12 @@ internal data class CameraInfo(
 ) {
     // A preview budget only. Every candidate must come from the stream configuration map.
     val preview = sizes.filter { it.width > 0 && it.height > 0 }.distinct().sortedWith(
-        compareBy<Dimensions> { it.area > 1920L * 1080 }
+        compareBy<Dimensions> { it.area > PREVIEW_PIXEL_BUDGET }
             .thenBy { size -> activeArray?.let { abs(size.aspect - it.aspect) } ?: 0.0 }
-            .thenBy { if (it.area > 1920L * 1080) it.area else -it.area }
+            .thenBy { if (it.area > PREVIEW_PIXEL_BUDGET) it.area else -it.area }
     )
+
+    private companion object { const val PREVIEW_PIXEL_BUDGET = 2_100_000L }
 
     // Approximate the field-of-view match, accounting for differing sensor widths.
     // Only capture results can identify the lens actually selected by the OEM.

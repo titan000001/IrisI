@@ -19,10 +19,15 @@ import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraMode
 import dev.iris.camera.CameraSessionController
 import dev.iris.viewfinder.Viewfinder
+import dev.iris.render.GpuRenderEngine
 
 class MainActivity : ComponentActivity() {
     private lateinit var camera: CameraSessionController
     private var granted by mutableStateOf(false)
+    private var pendingLut by mutableStateOf<android.net.Uri?>(null)
+    private val lutPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingLut = uri
+    }
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) camera.accept(CameraIntent.SetMode(CameraMode.VIDEO))
         else Toast.makeText(this, "Microphone permission is required for video with audio.", Toast.LENGTH_LONG).show()
@@ -43,10 +48,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        camera = CameraSessionController(applicationContext)
+        camera = CameraSessionController(applicationContext, GpuRenderEngine(applicationContext))
         granted = hasCameraPermission()
         setContent {
             val state by camera.state.collectAsStateWithLifecycle()
+            androidx.compose.runtime.LaunchedEffect(state.gpuAvailable, pendingLut) {
+                if (state.gpuAvailable) pendingLut?.let {
+                    camera.accept(CameraIntent.ImportLut(it))
+                    pendingLut = null
+                }
+            }
             val visible = if (granted) state else state.copy(message = "Camera permission required")
             Viewfinder(visible, ::dispatch)
         }
@@ -54,7 +65,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatch(intent: CameraIntent) {
-        if (intent == CameraIntent.SetMode(CameraMode.VIDEO) &&
+        if (intent == CameraIntent.PickLut) {
+            lutPicker.launch(arrayOf("*/*"))
+        } else if (intent == CameraIntent.SetMode(CameraMode.VIDEO) &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         ) {
             microphone.launch(Manifest.permission.RECORD_AUDIO)

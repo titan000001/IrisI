@@ -9,7 +9,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
-import android.media.MediaCodec
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
@@ -19,6 +20,7 @@ import android.util.Log
 internal class VideoDiscovery(private val manager: CameraManager, audioManager: AudioManager) {
     private data class Streams(
         val durations: Map<Dimensions, Long>,
+        val raw: Map<Dimensions, Long>,
         val rates: Set<IntRange>,
         val constraints: Map<Long, Set<Long>>,
         val curvePoints: Int,
@@ -28,13 +30,13 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
 
     private val audio by lazy { audioManager.discoverAudio() }
     private val cameras = mutableMapOf<String, Streams>()
-    private val encoders = mutableMapOf<Triple<Dimensions, Int, ColorProfile>, EncoderChoice?>()
+    private val encoders = mutableMapOf<Pair<Dimensions, Int>, EncoderChoice?>()
 
     private fun read(id: String) = cameras.getOrPut(id) {
         val c = manager.getCameraCharacteristics(id)
         val map = requireNotNull(c[Keys.SCALER_STREAM_CONFIGURATION_MAP])
-        val durations = map.getOutputSizes(MediaCodec::class.java).orEmpty().associate { s ->
-            Dimensions(s.width, s.height) to map.getOutputMinFrameDuration(MediaCodec::class.java, s)
+        val durations = map.getOutputSizes(SurfaceTexture::class.java).orEmpty().associate { s ->
+            Dimensions(s.width, s.height) to map.getOutputMinFrameDuration(SurfaceTexture::class.java, s)
         }
         val profiles = if (Build.VERSION.SDK_INT >= 33) {
             c[Keys.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES]?.let { info ->
@@ -50,7 +52,16 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
         val rates = if (CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE in request)
             c[Keys.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty().map { it.lower..it.upper }.toSet()
         else emptySet()
-        Streams(durations, rates, profiles, points)
+        val raw = if (c[Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] in setOf(
+                Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB, Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG,
+                Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG, Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR) &&
+            CaptureResult.COLOR_CORRECTION_GAINS in results && CaptureResult.COLOR_CORRECTION_TRANSFORM in results &&
+            c[Keys.SENSOR_INFO_WHITE_LEVEL] != null && c[Keys.SENSOR_BLACK_LEVEL_PATTERN] != null) {
+            map.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty().associate { size ->
+                Dimensions(size.width, size.height) to map.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, size)
+            }
+        } else emptyMap()
+        Streams(durations, raw, rates, profiles, points)
     }
 
     fun forLens(lens: LensCapabilities): VideoCapabilities {
@@ -63,44 +74,45 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
                 emptyList()
             }
         }
-        val sizes = EncodedVideoLadder.candidates(options.map { it.size }, lens.activeArray)
-        val gate = sizes.firstOrNull { it.openGate }?.size
-        val admitted = options.map { it.copy(openGate = it.size == gate) }.sortedByDescending { it.size.area }
-        Log.i(VERIFY, "Video capabilities key=${lens.key} profiles=${child.constraints} " +
-            "curvePoints=${child.curvePoints} formats=${admitted.map { it.profile }.distinct()} " +
-            "rates=${admitted.map { it.fps }.distinct()} gate=$gate " +
-            "sizes=${sizes.map { "${it.size.width}x${it.size.height}" }}")
+        val admitted = options.groupBy { it.pipeline }.flatMap { (pipeline, choices) ->
+            val sizes = EncodedVideoLadder.candidates(choices.map { it.size }, lens.activeArray)
+            val gate = sizes.firstOrNull { it.openGate }?.size
+            Log.i(VERIFY, "Video capabilities key=${lens.key} pipeline=$pipeline raw=${child.raw} " +
+                "rates=${choices.map { it.fps }.distinct()} gate=$gate sizes=${sizes.map { it.size }}")
+            choices.map { it.copy(openGate = it.size == gate) }
+        }.sortedByDescending { it.size.area }
         return VideoCapabilities(admitted, child.constraints, child.curvePoints, audio)
     }
 
     private fun combinations(lens: LensCapabilities, route: LensRoute, child: Streams, parent: Streams) = buildList {
-        val profiles = mutableListOf(ColorProfile.REC_709)
-        val points = minOf(child.curvePoints, parent.curvePoints)
-        val hlg = DynamicRangeProfiles.HLG10
-        val pairs = listOf(child.constraints, parent.constraints)
-        val mixed = pairs.all { it.allowsPair(hlg, DynamicRangeProfiles.STANDARD) }
-        if (Build.VERSION.SDK_INT >= 33 && (mixed || pairs.all { it.allowsPair(hlg, hlg) })) {
-            profiles += ColorProfile.HLG_10BIT
-        }
-        if (points >= 3) profiles += ColorProfile.LOG
-        // Prefer fixed cadence. The upper endpoint is the only selectable target of a variable range.
         val rates = (child.rates intersect parent.rates).filter { it.first > 0 }
             .sortedByDescending { it.first }.distinctBy { it.last }
-        val candidates = EncodedVideoLadder.candidates(child.durations.keys.intersect(parent.durations.keys)
-            .toList(), lens.activeArray)
+        // Only the GPU input consumes sensor bandwidth. The display is downstream of GL.
+        val clean = if (route is LensRoute.LogicalZoomRatio) parent.durations.keys
+            else child.durations.keys.intersect(parent.durations.keys)
         for (range in rates) {
             val fps = range.last
-            val previews = route.sizes.filter { parent.supports(it, fps) && child.supports(it, fps) }
-            if (previews.isEmpty()) continue
-            for ((size) in candidates) {
-                if (!parent.supports(size, fps) || !child.supports(size, fps)) continue
-                for (profile in profiles) {
-                    val key = Triple(size, fps, profile)
-                    if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps, profile)
-                    val codec = encoders[key] ?: continue
+            fun offer(size: Dimensions, input: Dimensions, pipeline: VideoPipelineMode) {
+                val key = size to fps
+                if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
+                val codec = encoders[key] ?: return
+                for (profile in ColorProfile.entries) {
+                    if (profile == ColorProfile.HLG_10BIT && DynamicRangeProfiles.HLG10 !in child.constraints) continue
                     add(VideoOption(size, false, fps, profile, codec.name, codec.mime, codec.bitrateRange,
-                        route, range, profile == ColorProfile.HLG_10BIT && !mixed, points, previews))
+                        route, range, pipeline = pipeline, inputSize = input, main10 = true))
                 }
+            }
+            for ((size) in EncodedVideoLadder.candidates(clean.toList(), lens.activeArray)) {
+                if (parent.supports(size, fps) && (route is LensRoute.LogicalZoomRatio || child.supports(size, fps))) {
+                    offer(size, size, VideoPipelineMode.CLEAN_GPU)
+                }
+            }
+            if (!lens.rawSensorSupported || route is LensRoute.LogicalZoomRatio) continue
+            val raw = child.raw.filter { (size, ns) ->
+                VideoCrop.native(size, lens.activeArray) && supportsCadence(ns, fps)
+            }.keys.maxByOrNull { it.area } ?: continue
+            for ((size) in EncodedVideoLadder.candidates(child.durations.keys.toList() + raw, lens.activeArray)) {
+                if (size.width <= raw.width && size.height <= raw.height) offer(size, raw, VideoPipelineMode.RAW_ISP)
             }
         }
     }

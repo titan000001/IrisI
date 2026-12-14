@@ -69,6 +69,37 @@ internal class SessionEngine<S : Any>(
 
     fun start() = wanted.update { it.copy(started = true) }
 
+    @Synchronized
+    fun look(intent: CameraIntent.Look) {
+        val renderer = captures.renderer ?: return
+        if (current.value.video.phase != RecordingPhase.IDLE || current.value.capture.inFlight ||
+            current.value.capture.bursting) return
+        if (intent is CameraIntent.ImportLut) {
+            scope.launch {
+                try {
+                    val lut = renderer.importLut(intent.uri)
+                    val catalog = renderer.catalog()
+                    current.update { it.copy(luts = catalog) }
+                    look(CameraIntent.SelectLut(lut))
+                } catch (error: Exception) {
+                    log("LUT import rejected: $error")
+                    current.update { it.copy(lookError = error.message ?: "Invalid cube") }
+                }
+            }
+            return
+        }
+        val old = captures.looks
+        val next = when (intent) {
+            is CameraIntent.SelectLut -> old.copy(activeLut = intent.lut?.takeIf { it in current.value.luts }, lutBakeIn = false)
+            is CameraIntent.SetLutBakeIn -> old.copy(lutBakeIn = intent.bake && old.activeLut != null)
+            is CameraIntent.SetCrispness -> old.copy(crispness = intent.enabled)
+            else -> return // SAF is launched by the Activity.
+        }
+        captures.looks = next
+        current.update { it.copy(looks = next, lookError = null) }
+        log("Look selected id=${next.activeLut?.id} bake=${next.lutBakeIn} crispness=${next.crispness}")
+    }
+
     fun capture(intent: CameraIntent.Capture) {
         if (state.value.phase == CameraPhase.STREAMING && wanted.value.mode == CameraMode.PHOTO) captures.send(intent)
     }
@@ -207,7 +238,8 @@ internal class SessionEngine<S : Any>(
                 (range.first..minOf(range.last, 1_000_000_000L / take.option.fps)).takeUnless { it.isEmpty() }
             },
         ))
-        val spec = PreviewSpec(size, route.sensorOrientation, lens.facing)
+        val spec = PreviewSpec(size, route.sensorOrientation, lens.facing, take?.option?.size)
+        val catalog = before.luts.ifEmpty { captures.renderer?.catalog().orEmpty() }
         val waiting = synchronized(this) {
             if (wanted.value != target) return
             expireTap?.cancel()
@@ -216,6 +248,7 @@ internal class SessionEngine<S : Any>(
             controls.value = next
             CameraState(CameraPhase.WAITING_FOR_SURFACE, map, lens.key, spec,
                 activeLens = lens, controls = next, mode = target.mode,
+                looks = captures.looks, luts = catalog, gpuAvailable = captures.renderer != null,
                 video = VideoStatus(settings = take, lastSavedPath = before.video.lastSavedPath,
                     actual = before.video.actual.takeIf { take != null && take == before.video.settings },
                     error = before.video.error.takeIf { take != null && take == before.video.settings })
@@ -275,6 +308,14 @@ internal class SessionEngine<S : Any>(
                 log("Preview failed key=${lens.key} attempt=${target.attempt}: $error")
                 if (target.attempt < plans.lastIndex && error !is SecurityException) {
                     wanted.compareAndSet(target, target.copy(attempt = target.attempt + 1))
+                } else if (take?.option?.pipeline == VideoPipelineMode.RAW_ISP && error !is SecurityException &&
+                    current.value.video.phase == RecordingPhase.IDLE && VideoPipelineMode.CLEAN_GPU in lens.pipelines) {
+                    // Only change paths in preview. A failed take must never silently restart on a different path.
+                    val clean = checkNotNull(lens.video.resolve(take, CameraIntent.SetPipeline(VideoPipelineMode.CLEAN_GPU)))
+                    log("RAW ISP unavailable, reverting to CLEAN_GPU key=${lens.key} reason=${error.message}")
+                    current.update { it.copy(video = it.video.copy(settings = clean, actual = null,
+                        error = "RAW ISP unavailable · switched to Clean")) }
+                    wanted.compareAndSet(target, target.copy(settings = clean, attempt = 0))
                 } else {
                     current.value = waiting.copy(phase = CameraPhase.ERROR, message = if (take == null)
                         "Preview unavailable · tap a lens to retry" else "Video unavailable · ${error.message}")

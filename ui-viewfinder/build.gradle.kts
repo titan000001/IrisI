@@ -17,6 +17,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":camera-core"))
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
     implementation("androidx.compose.ui:ui")
@@ -33,8 +34,9 @@ val verifyViewfinderBoundary by tasks.registering {
     inputs.files(sources)
     doLast {
         sources.forEach { source ->
-            check(!source.readText().contains("android.hardware.camera2")) {
-                "Camera2 belongs in :camera-core. Found in $source"
+            val body = source.readText()
+            for (backend in listOf("android.hardware.camera2", "android.opengl", "javax.microedition.khronos", "android.vulkan", "org.lwjgl")) {
+                check(!body.contains(backend)) { "Platform backend $backend in $source" }
             }
         }
     }
