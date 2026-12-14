@@ -21,9 +21,13 @@ class CameraDiscovery(private val manager: CameraManager, private val audioManag
         // A missing or malformed optional codec must never remove a working photo route.
         val video = VideoDiscovery(manager, audioManager)
         return map.copy(lenses = map.lenses.map { lens ->
-            runCatching { lens.copy(video = video.forLens(lens)) }.getOrElse { error ->
+            val baseline = runCatching { lens.copy(video = video.forLens(lens)) }.getOrElse { error ->
                 Log.w(VERIFY, "Video discovery failed key=${lens.key}", error)
                 lens
+            }
+            runCatching { video.creative(baseline) }.getOrElse {
+                Log.w(VERIFY, "Creative discovery failed key=" + lens.key, it)
+                baseline
             }
         })
     }

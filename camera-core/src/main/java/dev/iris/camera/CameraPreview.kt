@@ -53,7 +53,7 @@ internal class CameraPreview(
             currentCoroutineContext().ensureActive()
             check(surface.isValid) { "Preview surface destroyed during open" }
             render = captures.renderer?.open(RenderPlan(surface, preview, context.previewRotationDegrees(),
-                looks = { captures.looks }))
+                monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks }))
             val target = render?.let { requireNotNull(it.cameraSurface) } ?: surface
             val session = configure(owner, device, target, route, lens, preview)
             val stills = owner.stills

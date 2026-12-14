@@ -29,6 +29,7 @@ import dev.iris.camera.VideoPipelineMode
 private enum class Sheet { PIPELINE, LUT }
 
 internal fun CameraState.canBake() = activeLut != null && when (mode) {
+    CameraMode.LIGHT_PAINT, CameraMode.TIMELAPSE -> false
     CameraMode.PHOTO -> capture.mode == CaptureMode.CLEAN_JPEG
     CameraMode.VIDEO -> video.settings?.option?.profile == ColorProfile.REC_709
 }

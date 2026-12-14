@@ -77,7 +77,10 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
         val video = state.mode == CameraMode.VIDEO
-        val status = if (video) listOfNotNull(state.lookError, state.video.error, state.message, state.video.readout(),
+        val status = if (state.mode.creative) listOfNotNull(state.creative.error, state.message,
+            state.creative.lastSavedPath?.takeIf { !state.creative.busy && state.creative.error == null }
+                ?.let { "Saved $it" }).joinToString("\n")
+        else if (video) listOfNotNull(state.lookError, state.video.error, state.message, state.video.readout(),
             state.telemetry?.readout(lens, compact = true)).joinToString("\n")
         else listOfNotNull(state.lookError, state.capture.error, state.telemetry?.readout(lens), state.message,
             state.capture.savedReadout()).joinToString("\n")
@@ -85,13 +88,19 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
             state.preview?.let { Preview(it, state, onIntent) }
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (state.gpuAvailable && lens != null) LookPills(state, onIntent)
+            if (lens != null) {
+                MonitoringToolbar(state.monitoring, state.gpuAvailable, state.deviceLevel != null, onIntent)
+                if (state.gpuAvailable && !state.mode.creative) LookPills(state, onIntent)
+            }
             if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                val histogram = state.histogram?.takeIf { state.monitoring.showHistogram && state.gpuAvailable }
+                if (histogram != null) LiveHistogram(histogram, Modifier.align(Alignment.TopEnd))
                 if (status.isNotBlank()) {
                     BasicText(
                         status,
-                        Modifier.verticalScroll(rememberScrollState())
+                        Modifier.padding(end = if (histogram != null) 138.dp else 0.dp)
+                            .verticalScroll(rememberScrollState())
                             .background(Color(0xB8000000), RoundedCornerShape(8.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         style = TextStyle(color = Color.White, fontSize = 12.sp,
@@ -107,11 +116,11 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
                 }
             }
             if (video) AudioMeter(state.video.levels)
-            val lenses = remember(state.map, video) {
-                state.map.lenses.filter { !video || it.video.options.isNotEmpty() }
+            val lenses = remember(state.map, state.mode, state.gpuAvailable) {
+                state.map.lenses.filter { it.supportsMode(state.mode, state.gpuAvailable) }
             }
             LensSelector(lenses, state.selectedKey, Modifier,
-                enabled = !state.capture.inFlight && !state.capture.bursting &&
+                enabled = !state.creative.busy && !state.capture.inFlight && !state.capture.bursting &&
                     state.video.phase == RecordingPhase.IDLE) {
                 onIntent(CameraIntent.SwitchLens(it))
             }
@@ -135,16 +144,18 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit) {
         // Keep Stop and the clock in reach with an expanded dial on a short landscape display.
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            if (streaming) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
-            if (video || lens.video.options.isNotEmpty()) {
-                ModeSwitcher(state.mode, !state.capture.inFlight && !state.capture.bursting &&
+            if (streaming && !state.mode.creative) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
+            val modes = CameraMode.entries.filter { it == state.mode || lens.supportsMode(it, state.gpuAvailable) }
+            if (modes.size > 1) {
+                ModeSwitcher(state.mode, modes, !state.creative.busy && !state.capture.inFlight && !state.capture.bursting &&
                     state.video.phase == RecordingPhase.IDLE, onIntent)
             }
-            if (streaming && !video) {
+            if (streaming && state.mode == CameraMode.PHOTO) {
                 val supportsAeb = if (state.controls.manualExposure) lens.supportsManualExposure else lens.supportsEv
                 CaptureBar(lens, state.capture, supportsAeb, onIntent)
             }
         }
+        if (state.mode.creative) CreativeControls(state, onIntent)
         if (video) RecordBar(lens.video, state.video, streaming && state.message == null, onIntent)
     }
 }
@@ -346,6 +357,8 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
             )
         }
         val lens = state.activeLens ?: return@Box
+        MonitoringOverlays(state.monitoring, state.deviceLevel, Modifier.matchParentSize())
+        if (state.mode.creative) return@Box
         val controls = state.controls
         val canMeter = lens.maxAeRegions > 0 && !controls.manualExposure && !controls.aeLocked
         val canFocus = lens.maxAfRegions > 0 && controls.focusDistance == null && !controls.afLocked

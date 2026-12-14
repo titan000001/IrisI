@@ -63,7 +63,7 @@ internal object EncodedVideoInspection {
         val rate get() = count * 1_000_000.0 / durationUs
     }
 
-    private fun tracks(fd: FileDescriptor): Pair<Track, Track> {
+    private fun tracks(fd: FileDescriptor, timelapseFps: Int?): Pair<Track, Track?> {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(fd)
@@ -72,11 +72,19 @@ internal object EncodedVideoInspection {
                 Track(extractor.getTrackFormat(index))
             }
             val video = tracks.values.single { it.format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-            val audio = tracks.values.single { it.format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+            if (timelapseFps != null) require(tracks.size == 1) { "Unexpected timelapse track" }
+            val audio = if (timelapseFps != null) null else tracks.values.single { it.format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
             // Count compressed payloads without allocating a full frame or counting MP4 overhead.
             while (extractor.sampleTrackIndex >= 0) {
                 val track = tracks.getValue(extractor.sampleTrackIndex)
                 track.firstUs = minOf(track.firstUs, extractor.sampleTime)
+                if (timelapseFps != null) {
+                    // MediaExtractor converts MP4 track ticks back into integral microseconds.
+                    val expectedUs = timelapsePtsUs(track.count, timelapseFps)
+                    require(kotlin.math.abs(extractor.sampleTime - track.firstUs - expectedUs) <= 20L) {
+                        "Timelapse frame ${track.count} at ${extractor.sampleTime} expected $expectedUs us"
+                    }
+                }
                 val bytes = extractor.sampleSize
                 require(bytes >= 0) { "Missing encoded sample size" }
                 track.bytes += bytes
@@ -146,12 +154,12 @@ internal object EncodedVideoInspection {
     }
 
     fun inspect(fd: FileDescriptor, filename: String, settings: VideoSettings,
-                logAccepted: Boolean, orientation: Int): EncoderTelemetry {
-        val (video, audio) = tracks(fd)
-        Log.i(VERIFY, "MP4 file=$filename videoTrack=${video.format} audioTrack=${audio.format}")
+                logAccepted: Boolean, orientation: Int, timelapseFrames: Long? = null): EncoderTelemetry {
         val option = settings.option
-        val actual = telemetry(video.format, audio.format, logAccepted).copy(
-            bitrate = video.bitrate, audioBitrate = audio.bitrate)
+        val (video, audio) = tracks(fd, timelapseFrames?.let { option.fps })
+        Log.i(VERIFY, "MP4 file=$filename videoTrack=${video.format} audioTrack=${audio?.format}")
+        val actual = telemetry(video.format, audio?.format, logAccepted).copy(
+            bitrate = video.bitrate, audioBitrate = audio?.bitrate)
         val sequence = video.format.sequence()
         val hlg = option.profile == ColorProfile.HLG_10BIT
         val (offset, luma) = verifyFrames(video.durationUs, hlg) {
@@ -160,6 +168,15 @@ internal object EncodedVideoInspection {
         val expected = (video.durationUs * option.fps / 1_000_000.0).roundToInt()
         val dropped = (expected - video.count).coerceAtLeast(0)
         val nonBlack = luma.passes(hlg)
+        val trackDetail = if (audio == null) {
+            require(video.count == timelapseFrames) { "Timelapse encoded ${video.count} of $timelapseFrames frames" }
+            "timelapse=true ptsVerified=true outputFps=${option.fps} audio=none"
+        } else {
+            "audio=${actual.audioMime} hz=${actual.sampleRate} channels=${actual.channels} " +
+                "audioRequestedBps=${settings.audio.bitrate} audioMeasuredBps=${audio.bitrate} " +
+                "audioTrackBps=${audio.format.int(MediaFormat.KEY_BIT_RATE)} videoTrackBps=${video.format.int(MediaFormat.KEY_BIT_RATE)} " +
+                "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs}"
+        }
         Log.i(VERIFY, "Inspection file=$filename pipeline=${option.pipeline} requested=${option.profile} gate=${option.openGate} " +
             "requestedBps=${settings.bitrate} measuredBps=${video.bitrate} " +
             "durationUs=${video.durationUs} frames=${video.count} dropped=$dropped fps=${video.rate} " +
@@ -167,10 +184,7 @@ internal object EncodedVideoInspection {
             "bits=${actual.bitDepth} chromaBits=${sequence?.chromaBits} colorStandard=${actual.colorStandard} " +
             "transfer=${actual.colorTransfer} range=${video.format.int(MediaFormat.KEY_COLOR_RANGE)} " +
             "frameOffsetUs=$offset meanLuma=${luma.mean} maxLuma=${luma.max} nonBlack=$nonBlack logAccepted=$logAccepted " +
-            "audio=${actual.audioMime} hz=${actual.sampleRate} channels=${actual.channels} " +
-            "audioRequestedBps=${settings.audio.bitrate} audioMeasuredBps=${audio.bitrate} " +
-            "audioTrackBps=${audio.format.int(MediaFormat.KEY_BIT_RATE)} videoTrackBps=${video.format.int(MediaFormat.KEY_BIT_RATE)} " +
-            "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs}")
+            trackDetail)
         val rotation = video.format.int(MediaFormat.KEY_ROTATION) ?: 0
         val sarW = video.format.int("sar-width") ?: 1
         val sarH = video.format.int("sar-height") ?: 1
@@ -189,7 +203,7 @@ internal object EncodedVideoInspection {
             "Encoded precision unconfirmed for ${option.profile}"
         }
         require(actual.profile == option.profile) { "Unverified color profile ${option.profile}" }
-        require(actual.audioMime == MediaFormat.MIMETYPE_AUDIO_AAC &&
+        if (audio != null) require(actual.audioMime == MediaFormat.MIMETYPE_AUDIO_AAC &&
             actual.sampleRate == settings.audio.sampleRate && actual.channels in 1..2) { "Unexpected AAC format" }
         require(nonBlack) { "Black verification frame for ${option.profile}" }
         Log.i(VERIFY, "Inspection passed file=$filename")

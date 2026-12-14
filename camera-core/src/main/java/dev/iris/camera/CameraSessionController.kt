@@ -47,6 +47,7 @@ class CameraSessionController(context: Context, private val renderer: RenderEngi
             text.chunked(2500).forEachIndexed { index, part -> Log.i(VERIFY, "[$index] $part") }
         },
         captures = captures,
+        creativeStream = CreativeRecorder(context.applicationContext, manager, captures)::stream,
         videoStream = VideoRecorder(context.applicationContext, manager, captures)::stream,
     )
     val state: StateFlow<CameraState> = engine.state
@@ -62,6 +63,8 @@ class CameraSessionController(context: Context, private val renderer: RenderEngi
             is CameraIntent.Capture -> engine.capture(intent)
             is CameraIntent.Video -> engine.video(intent)
             is CameraIntent.Look -> engine.look(intent)
+            is CameraIntent.Monitoring -> engine.monitor(intent)
+            is CameraIntent.Creative -> engine.creative(intent)
         }
     }
 
@@ -243,6 +246,8 @@ internal class ManualRequests(
 /** A callback can only publish to the stream which registered it. */
 internal class CaptureBridge(val renderer: RenderEngine? = null) {
     @Volatile var looks = LookSettings()
+    @Volatile var monitoring = MonitoringSettings()
+    lateinit var histogram: (HistogramData) -> Unit
     private var owner: StillSession? = null
     lateinit var publish: (CaptureStatus) -> Unit
 

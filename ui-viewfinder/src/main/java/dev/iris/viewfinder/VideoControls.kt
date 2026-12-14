@@ -62,7 +62,7 @@ private val Label = TextStyle(color = Color.White, fontSize = 12.sp,
     fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
 
 private fun Dimensions.label() = "${width}×$height"
-private fun Int.mbps() = "${BigDecimal.valueOf(toLong(), 6).stripTrailingZeros().toPlainString()} Mbps"
+internal fun Int.mbps() = "${BigDecimal.valueOf(toLong(), 6).stripTrailingZeros().toPlainString()} Mbps"
 private fun Int.khz() = "${(this / 1000f).toString().removeSuffix(".0")} kHz"
 private fun Int.kbps() = "${this / 1000} kbps"
 private fun ColorProfile.label() = when (this) {
@@ -72,16 +72,16 @@ private fun ColorProfile.label() = when (this) {
 }
 
 @Composable
-internal fun ModeSwitcher(mode: CameraMode, enabled: Boolean, send: (CameraIntent) -> Unit) {
+internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, enabled: Boolean, send: (CameraIntent) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
-        for (choice in CameraMode.entries) {
+        for (choice in choices) {
             val active = mode == choice
             Box(Modifier.semantics { contentDescription = choice.name }
                 .selectable(active, enabled = enabled, role = Role.RadioButton) {
                     if (!active) send(CameraIntent.SetMode(choice))
-                }.sizeIn(minWidth = 80.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                BasicText(choice.name, Modifier.background(if (active) Accent else Color.Transparent, PillShape)
-                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                }.sizeIn(minWidth = 60.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
+                BasicText(choice.name.replace('_', ' '), Modifier.background(if (active) Accent else Color.Transparent, PillShape)
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
                     style = Label.copy(color = if (active) Color.Black else Color.LightGray))
             }
         }

@@ -86,7 +86,7 @@ internal class VideoRecorder(
             val renderer = checkNotNull(captures.renderer)
             val plan = RenderPlan(
                 surface, preview, context.previewRotationDegrees(), option, input,
-                looks = { captures.looks },
+                monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks },
                 cleanTimestampOffsetNs = if (Build.VERSION.SDK_INT < 33) offsetNs else 0L,
                 onStats = { gpu ->
                     session.update { it.copy(gpu = gpu, logAccepted = if (option.profile == ColorProfile.LOG)
@@ -474,7 +474,7 @@ private class Tracks(
 
 /** Invalid takes never become gallery items. On Android 9 use an atomic same-directory rename. */
 @Suppress("DEPRECATION")
-private suspend fun publishVideo(
+internal suspend fun publishVideo(
     context: Context, write: suspend (FileDescriptor, String) -> EncoderTelemetry,
 ): Pair<String, EncoderTelemetry> {
     val name = "IRIS_${System.currentTimeMillis()}_${UUID.randomUUID()}.mp4"

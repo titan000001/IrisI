@@ -30,10 +30,11 @@
 - [x] RAW ISP and Clean GPU to HEVC Main10 with S-Log3, HLG and Rec.709, live stereo metering and MP4 inspection.
 - [x] OpenGL ES 3.0 preview pipeline (`render-core`) with `.cube` 3D LUT loader (Preview-Only vs. Bake-In toggle).
 
-### Remaining Phase 5 work
-- [ ] Monitoring tools: Live RGB/Luma histogram, highlight zebras, focus peaking, leveler, and frame guides.
-- [ ] **Log Timelapse:** Intervalometer capture directly into Log/Rec.709 video encoder with locked manual exposure/WB.
-- [ ] **Light Painting Mode:** Real-time GPU frame accumulation (lighten/additive blend) with live preview of light trails and clean DNG/JPEG export.
+### Milestone 5B - Monitoring and creative modes
+- [x] Live RGB/luma histogram, highlight zebras, focus peaking, leveler, and frame guides.
+- [x] **Log Timelapse** captures at fixed intervals into 10-bit Log or Rec. 709 with verified AE and AWB locks.
+- [x] **Light Painting** accumulates frames on the GPU using Lighten or Additive blending, with live preview, pause, resume, reset, and full-resolution JPEG export.
+- [ ] Deferred extension for light painting — export an accumulated sensor-raw DNG. The current blend operates on rendered pixels.
 
 ## Phase 6: Intentional UI Polish & Presets
 - [ ] Tactile `#000000` dark viewfinder UI with haptic dials and zero clutter.

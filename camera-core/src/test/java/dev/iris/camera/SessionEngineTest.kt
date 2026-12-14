@@ -23,6 +23,75 @@ class SessionEngineTest {
 
     private fun frame(id: String) = CameraTelemetry(id, null, null, null, null)
 
+    @Test fun monitoringSurvivesLensSwitchesAndDoesNotReopenCamera() = runTest {
+        var opened = 0
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, _, _, _, report ->
+            opened++
+            report(frame(route.cameraId))
+            awaitCancellation()
+        }, {})
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.monitor(CameraIntent.SetZebraThreshold(111))
+        assertEquals(100, engine.state.value.monitoring.zebraThresholdIre)
+        engine.monitor(CameraIntent.SetZebraThreshold(0))
+        engine.monitor(CameraIntent.SetHistogram(true))
+        engine.monitor(CameraIntent.SetFocusPeaking(true))
+        engine.monitor(CameraIntent.SetFrameGuide(FrameGuide.GRID_3X3))
+        runCurrent()
+        assertEquals(1, opened)
+        engine.select("tele")
+        runCurrent()
+        assertEquals(2, opened)
+        assertEquals(MonitoringSettings(true, false, 70, true, false, FrameGuide.GRID_3X3),
+            engine.state.value.monitoring)
+        engine.video(CameraIntent.SetMode(CameraMode.LIGHT_PAINT))
+        runCurrent()
+        assertEquals(CameraMode.PHOTO, engine.state.value.mode)
+    }
+
+    @Test fun timelapseLocksTheOwnerAndAdmitsOnlyAdvertisedSettings() = runTest {
+        val lens = direct.lenses.first()
+        val option = VideoOption(size, false, 30, ColorProfile.LOG, "encoder", "video/hevc",
+            1..20_000_000, lens.routes.first(), main10 = true)
+        val map = direct.copy(lenses = direct.lenses.map {
+            it.copy(timelapseOptions = listOf(option.copy(route = it.routes.first())))
+        })
+        val received = mutableListOf<CameraIntent.Creative>()
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { _, _, _, _, _, _, _ -> awaitCancellation() }, {},
+            creativeStream = { _, _, _, _, route, take, session, report ->
+                assertEquals(30, take?.fps)
+                report(frame(route.cameraId))
+                for (cmd in session.commands) {
+                    received += cmd
+                    session.update { it.copy(phase = CreativePhase.ACTIVE) }
+                }
+            })
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.video(CameraIntent.SetMode(CameraMode.TIMELAPSE))
+        runCurrent()
+        engine.creative(CameraIntent.SetTimelapseInterval(2000L))
+        runCurrent()
+        engine.creative(CameraIntent.SetTimelapseInterval(999L))
+        engine.creative(CameraIntent.StartTimelapse)
+        engine.creative(CameraIntent.StartTimelapse)
+        engine.video(CameraIntent.SetMode(CameraMode.PHOTO))
+        engine.select("tele")
+        runCurrent()
+        assertEquals(lens.key, engine.state.value.selectedKey)
+        assertEquals(CameraMode.TIMELAPSE, engine.state.value.mode)
+        assertEquals(20_000_000, engine.state.value.creative.timelapseBitrate)
+        assertEquals(2000L, engine.state.value.creative.timelapseIntervalMs)
+        assertEquals(listOf(CameraIntent.StartTimelapse), received)
+        engine.stop()
+        runCurrent()
+        assertEquals(CameraPhase.STOPPED, engine.state.value.phase)
+    }
+
     @Test fun rejectedRawPreviewReturnsToCleanWithoutStartingATake() = runTest {
         val lens = direct.lenses.first()
         val clean = VideoOption(size, false, 30, ColorProfile.REC_709, "encoder", "video/hevc",

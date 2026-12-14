@@ -46,6 +46,13 @@ data class RenderPlan(
     val looks: () -> LookSettings, val onStats: (GpuTelemetry) -> Unit = {},
     val cleanTimestampOffsetNs: Long = 0L,
     val p010: P010Sink? = null,
+    val monitoring: () -> MonitoringSettings = { MonitoringSettings() },
+    val onHistogram: (HistogramData) -> Unit = {},
+    /** When present, submit one frame per interval at synthetic timestamps starting at 1s. */
+    val timelapseIntervalMs: Long? = null,
+    val onFrameCount: (Long) -> Unit = {},
+    /** Sensor-space size of the clean OES stream for light painting. */
+    val lightPaintSize: Dimensions? = null,
 )
 
 /** Tightly packed little-endian limited-range P010. Consume before returning. */
@@ -59,6 +66,14 @@ interface RenderEngine {
     fun importLut(uri: Uri): LutAsset
     /** Re-encode only explicitly baked JPEGs. Preserve EXIF orientation. */
     fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray
+}
+
+interface LightPaintSession {
+    fun startLightPaint(blend: LightPaintBlendMode)
+    fun pauseLightPaint()
+    fun resetLightPaint()
+    /** Caller owns this unrotated, top-down, clean bitmap. */
+    fun readLightPaint(): android.graphics.Bitmap
 }
 
 interface RenderSession : AutoCloseable {

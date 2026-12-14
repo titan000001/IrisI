@@ -35,14 +35,17 @@ internal fun linkProgram(assets: AssetManager, fragment: String, raw: Boolean = 
 internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) {
     private val program = linkProgram(assets, "iris.frag", plan.option?.pipeline == VideoPipelineMode.RAW_ISP)
     fun bind() = glUseProgram(program)
-    private val input = plan.option?.inputSize ?: plan.preview.size
+    private val input = plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size
     private val output = plan.option?.size ?: input
     private val crop = VideoCrop.center(input, output)
     private var firstTransform = true
     private val locations = mutableMapOf<String, Int>()
     private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(program, name) }
     private val textures = IntArray(3)
-    private val transform = FloatArray(16)
+    val transform = FloatArray(16)
+    private val front = plan.preview.facing == Facing.FRONT
+    private val angle = (plan.preview.sensorOrientation ?: 0) + if (front) plan.rotationDegrees else -plan.rotationDegrees
+    val previewTurns = ((angle + 360) % 360) / 90
     private val raw = plan.option?.pipeline == VideoPipelineMode.RAW_ISP
     private var active: LutAsset? = null
     private val unity = floatArrayOf(1f,1f,1f,1f)
@@ -145,9 +148,7 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     fun draw(encode: Boolean, bake: Boolean, compare: Boolean = false) {
         val size = if (encode) output else plan.preview.size
         val profile = if (encode) requireNotNull(plan.option).profile else ColorProfile.REC_709
-        val front = plan.preview.facing == Facing.FRONT
-        val angle = (plan.preview.sensorOrientation ?: 0) + if (front) plan.rotationDegrees else -plan.rotationDegrees
-        glUniform1i(loc("turns"), if (encode) 0 else ((angle + 360) % 360) / 90)
+        glUniform1i(loc("turns"), if (encode) 0 else previewTurns)
         glUniform1i(loc("mirror"), if (!encode && front) 1 else 0)
         // OES already has the crop in its texture matrix.
         glUniform2f(loc("crop"), if (raw) crop.uvX else 1f, if (raw) crop.uvY else 1f)

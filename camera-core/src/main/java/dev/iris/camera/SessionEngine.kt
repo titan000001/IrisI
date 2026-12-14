@@ -26,6 +26,10 @@ internal class SessionEngine<S : Any>(
     ) -> Unit,
     private val log: (String) -> Unit,
     private val captures: CaptureBridge = CaptureBridge(),
+    private val creativeStream: (suspend (
+        S, LensCapabilityMap, LensCapabilities, PreviewSpec, LensRoute, VideoOption?,
+        CreativeSession, (CameraTelemetry) -> Unit,
+    ) -> Unit)? = null,
     private val videoStream: (suspend (
         S, LensCapabilityMap, LensCapabilities, PreviewSpec, StateFlow<ManualControls>,
         VideoSettings, VideoSession, (CameraTelemetry) -> Unit,
@@ -48,10 +52,14 @@ internal class SessionEngine<S : Any>(
     // Controls update the open stream without changing its lifecycle target.
     private val controls = MutableStateFlow(ManualControls())
     private var expireTap: Job? = null
+    @Volatile private var creativeSession: CreativeSession? = null
     @Volatile private var videoSession: VideoSession? = null
     val state = current.asStateFlow()
 
     init {
+        captures.histogram = { data ->
+            current.update { if (it.monitoring.showHistogram) it.copy(histogram = data) else it }
+        }
         captures.publish = { status -> current.update { it.copy(capture = status) } }
         scope.launch {
             wanted.collectLatest { target ->
@@ -100,6 +108,59 @@ internal class SessionEngine<S : Any>(
         log("Look selected id=${next.activeLut?.id} bake=${next.lutBakeIn} crispness=${next.crispness}")
     }
 
+    @Synchronized
+    fun monitor(intent: CameraIntent.Monitoring) {
+        val old = captures.monitoring
+        val next = when (intent) {
+            is CameraIntent.DeviceLevel -> {
+                current.update { it.copy(deviceLevel = intent.level) }
+                return
+            }
+            is CameraIntent.SetHistogram -> old.copy(showHistogram = intent.enabled)
+            is CameraIntent.SetZebras -> old.copy(showZebras = intent.enabled)
+            is CameraIntent.SetZebraThreshold -> old.copy(zebraThresholdIre = intent.ire.coerceIn(70, 100))
+            is CameraIntent.SetFocusPeaking -> old.copy(showFocusPeaking = intent.enabled)
+            is CameraIntent.SetLeveler -> old.copy(showLeveler = intent.enabled)
+            is CameraIntent.SetFrameGuide -> old.copy(frameGuide = intent.guide)
+        }
+        captures.monitoring = next
+        current.update { it.copy(monitoring = next, histogram = it.histogram.takeIf { next.showHistogram }) }
+        log("Monitoring $next level=" + current.value.deviceLevel)
+    }
+
+    @Synchronized
+    fun creative(intent: CameraIntent.Creative) {
+        val state = current.value
+        val target = wanted.value
+        if (state.mode != target.mode || !target.started || !state.mode.isCreative) return
+        val status = state.creative
+        val next = status.configure(intent, state.activeLens)
+        if (status != next) {
+            current.update { it.copy(creative = next, phase = CameraPhase.OPENING) }
+            wanted.update { it.copy(revision = it.revision + 1, attempt = 0) }
+            return
+        }
+        val owner = creativeSession ?: return
+        if (state.phase != CameraPhase.STREAMING) return
+        val paint = state.mode == CameraMode.LIGHT_PAINT
+        val accepted = when (intent) {
+            CameraIntent.StartTimelapse -> !paint && !status.busy
+            CameraIntent.StopTimelapse -> !paint && status.phase == CreativePhase.ACTIVE
+            CameraIntent.StartLightPaint -> paint && (!status.busy || status.phase == CreativePhase.PAUSED)
+            CameraIntent.PauseLightPaint -> paint && status.phase == CreativePhase.ACTIVE
+            CameraIntent.StopAndSaveLightPaint, CameraIntent.ResetLightPaint -> paint &&
+                status.phase in listOf(CreativePhase.ACTIVE, CreativePhase.PAUSED)
+            else -> false
+        }
+        if (!accepted) return
+        if (!status.busy) {
+            if (state.message != null) return
+            owner.update { it.copy(phase = CreativePhase.LOCKING, frames = 0, elapsedMs = 0,
+                error = null, lastSavedPath = null) }
+        }
+        owner.commands.trySend(intent)
+    }
+
     fun capture(intent: CameraIntent.Capture) {
         if (state.value.phase == CameraPhase.STREAMING && wanted.value.mode == CameraMode.PHOTO) captures.send(intent)
     }
@@ -112,8 +173,9 @@ internal class SessionEngine<S : Any>(
             videoSession?.stop()
             return
         }
-        if (state.capture.inFlight || state.capture.bursting || state.video.phase != RecordingPhase.IDLE) return
+        if (state.creative.busy || state.capture.inFlight || state.capture.bursting || state.video.phase != RecordingPhase.IDLE) return
         if (intent is CameraIntent.SetMode) {
+            if (intent.mode.isCreative && state.activeLens?.supports(intent.mode) != true) return
             if (target.mode != intent.mode) wanted.update { it.copy(mode = intent.mode, attempt = 0) }
             return
         }
@@ -135,7 +197,7 @@ internal class SessionEngine<S : Any>(
     fun control(intent: CameraIntent.Control) {
         val state = current.value
         val lens = state.activeLens ?: return
-        if (state.phase != CameraPhase.STREAMING) return
+        if (state.mode.isCreative || state.phase != CameraPhase.STREAMING) return
         val old = controls.value
         val requested = when (intent) {
             is CameraIntent.SetIso -> old.copy(iso = intent.iso)
@@ -180,9 +242,9 @@ internal class SessionEngine<S : Any>(
 
     fun select(key: String) {
         val snapshot = current.value
-        if (snapshot.video.phase != RecordingPhase.IDLE) return
+        if (snapshot.creative.busy || snapshot.video.phase != RecordingPhase.IDLE) return
         val lens = snapshot.map.lenses.find { it.key == key } ?: return
-        if (wanted.value.mode == CameraMode.VIDEO && lens.video.options.isEmpty()) return
+        if (!lens.supports(wanted.value.mode)) return
         wanted.update {
             if (it.key == key && snapshot.phase != CameraPhase.ERROR) it
             else it.copy(key = key, attempt = 0, revision = it.revision + 1)
@@ -212,7 +274,8 @@ internal class SessionEngine<S : Any>(
             discover().also { map -> log("Discovered lenses=${map.lenses.map { it.key }}") }
         }
         currentCoroutineContext().ensureActive()
-        val selected = map.lenses.firstOrNull { it.key == target.key } ?: map.lenses.firstOrNull()
+        val available = map.lenses.filter { it.supports(target.mode) }
+        val selected = available.firstOrNull { it.key == target.key } ?: available.firstOrNull()
         if (selected == null) {
             current.value = CameraState(CameraPhase.ERROR, map, message = "No compatible camera")
             return
@@ -220,9 +283,18 @@ internal class SessionEngine<S : Any>(
         // Prefer the best advertised size on each route, then try alternate sizes.
         val settings = if (target.mode == CameraMode.VIDEO) selected.video.resolve(target.settings) else null
         val videoPlans = settings?.previewPlans(selected.video).orEmpty()
-        val plans = if (target.mode == CameraMode.VIDEO) videoPlans.map { it.first.route to it.second }
-        else selected.routes.map { it to it.sizes.first() } + selected.routes.flatMap { route ->
-            route.sizes.drop(1).take(2).map { route to it }
+        val creative = before.creative.copy(phase = CreativePhase.IDLE).let {
+            if (before.mode == target.mode) it else it.copy(frames = 0, elapsedMs = 0, lastSavedPath = null, error = null)
+        }
+        val timelapse = selected.timelapseOptions.filter { it.matches(creative) }
+            .ifEmpty { selected.timelapseOptions }
+        val plans = when (target.mode) {
+            CameraMode.VIDEO -> videoPlans.map { it.first.route to it.second }
+            CameraMode.TIMELAPSE -> timelapse.map { it.route to it.route.sizes.first() }
+            CameraMode.LIGHT_PAINT -> selected.lightPaintSizes.keys.map { it to it.sizes.first() }
+            CameraMode.PHOTO -> selected.routes.map { it to it.sizes.first() } + selected.routes.flatMap { route ->
+                route.sizes.drop(1).take(2).map { route to it }
+            }
         }
         if (target.attempt !in plans.indices) {
             current.value = CameraState(CameraPhase.ERROR, map, selected.key,
@@ -238,7 +310,9 @@ internal class SessionEngine<S : Any>(
                 (range.first..minOf(range.last, 1_000_000_000L / take.option.fps)).takeUnless { it.isEmpty() }
             },
         ))
-        val spec = PreviewSpec(size, route.sensorOrientation, lens.facing, take?.option?.size)
+        val lapse = if (target.mode == CameraMode.TIMELAPSE) timelapse[target.attempt] else null
+        val paintSize = if (target.mode == CameraMode.LIGHT_PAINT) lens.lightPaintSizes[route] else null
+        val spec = PreviewSpec(size, route.sensorOrientation, lens.facing, take?.option?.size ?: lapse?.size ?: paintSize)
         val catalog = before.luts.ifEmpty { captures.renderer?.catalog().orEmpty() }
         val waiting = synchronized(this) {
             if (wanted.value != target) return
@@ -248,6 +322,8 @@ internal class SessionEngine<S : Any>(
             controls.value = next
             CameraState(CameraPhase.WAITING_FOR_SURFACE, map, lens.key, spec,
                 activeLens = lens, controls = next, mode = target.mode,
+                monitoring = captures.monitoring, deviceLevel = current.value.deviceLevel,
+                creative = creative.admit(lapse),
                 looks = captures.looks, luts = catalog, gpuAvailable = captures.renderer != null,
                 video = VideoStatus(settings = take, lastSavedPath = before.video.lastSavedPath,
                     actual = before.video.actual.takeIf { take != null && take == before.video.settings },
@@ -285,7 +361,19 @@ internal class SessionEngine<S : Any>(
                             message = if (mismatch) "Requested lens unconfirmed" else null) }
                     }
                 }
-                if (take == null) {
+                if (target.mode.isCreative) {
+                    val owner = CreativeSession(waiting.creative) { change ->
+                        if (wanted.value == target) current.update { it.copy(creative = change(it.creative)) }
+                    }
+                    creativeSession = owner
+                    try {
+                        checkNotNull(creativeStream)(target.surface, map, lens, spec, route, lapse, owner, report)
+                    } finally {
+                        creativeSession = null
+                        owner.commands.close()
+                    }
+                    wanted.compareAndSet(target, target.copy(revision = target.revision + 1))
+                } else if (take == null) {
                     stream(route, target.surface, map, lens, spec, controls.asStateFlow(), report)
                 } else {
                     val session = VideoSession { change ->
@@ -306,7 +394,11 @@ internal class SessionEngine<S : Any>(
             } catch (error: Exception) {
                 currentCoroutineContext().ensureActive()
                 log("Preview failed key=${lens.key} attempt=${target.attempt}: $error")
-                if (target.attempt < plans.lastIndex && error !is SecurityException) {
+                if (target.mode.isCreative && current.value.creative.busy) {
+                    current.update { it.copy(creative = it.creative.copy(phase = CreativePhase.IDLE,
+                        error = error.message ?: "Creative capture failed")) }
+                    wanted.compareAndSet(target, target.copy(revision = target.revision + 1))
+                } else if (target.attempt < plans.lastIndex && error !is SecurityException) {
                     wanted.compareAndSet(target, target.copy(attempt = target.attempt + 1))
                 } else if (take?.option?.pipeline == VideoPipelineMode.RAW_ISP && error !is SecurityException &&
                     current.value.video.phase == RecordingPhase.IDLE && VideoPipelineMode.CLEAN_GPU in lens.pipelines) {

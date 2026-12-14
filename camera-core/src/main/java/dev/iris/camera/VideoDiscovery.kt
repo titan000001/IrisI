@@ -64,6 +64,50 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
         Streams(durations, raw, rates, profiles, points)
     }
 
+    /** Still-sized OES and silent Main10 admission are independent of microphone availability. */
+    fun creative(lens: LensCapabilities): LensCapabilities {
+        val child = read(lens.key)
+        val paint = mutableMapOf<LensRoute, Dimensions>()
+        val options = mutableListOf<VideoOption>()
+        for (route in lens.routes) {
+            val camera = manager.getCameraCharacteristics(route.cameraId)
+            if (camera[Keys.CONTROL_AE_LOCK_AVAILABLE] != true || camera[Keys.CONTROL_AWB_LOCK_AVAILABLE] != true ||
+                CaptureRequest.CONTROL_AE_LOCK !in camera.availableCaptureRequestKeys ||
+                CaptureRequest.CONTROL_AWB_LOCK !in camera.availableCaptureRequestKeys ||
+                CaptureResult.CONTROL_AE_LOCK !in camera.availableCaptureResultKeys ||
+                CaptureResult.CONTROL_AWB_LOCK !in camera.availableCaptureResultKeys) continue
+            val parent = read(route.cameraId)
+            val streams = if (route is LensRoute.LogicalZoomRatio) parent.durations.keys
+                else parent.durations.keys.intersect(child.durations.keys)
+            streams.maxByOrNull { it.area }?.let { paint[route] = it }
+            if (Build.VERSION.SDK_INT < 33) continue // YCBCR_P010 ImageWriter
+            // Timelapse cadence is independent of camera fps. Prefer the largest wide
+            // stream within the existing live preview budget, then other advertised sizes.
+            val sizes = streams.filter { it.width % 2 == 0 && it.height % 2 == 0 }
+                .sortedWith(compareBy<Dimensions> { !VideoCrop.wide(it) }
+                    .thenBy { it.area > PREVIEW_PIXEL_BUDGET }.thenByDescending { it.area })
+            for (fps in CreativeStatus.rates) {
+                for (size in sizes) {
+                    val rate = parent.rates.filter { it.first > 0 && parent.supports(size, it.last) &&
+                        (route is LensRoute.LogicalZoomRatio || child.supports(size, it.last)) }
+                        .minWithOrNull(compareBy<IntRange> { kotlin.math.abs(it.last - fps) }
+                            .thenByDescending { it.first }) ?: continue
+                    val key = size to fps
+                    if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
+                    val codec = encoders[key] ?: continue
+                    for (profile in listOf(ColorProfile.LOG, ColorProfile.REC_709)) {
+                        options += VideoOption(size, false, fps, profile, codec.name, codec.mime,
+                            codec.bitrateRange, route, rate, main10 = true)
+                    }
+                    break
+                }
+            }
+        }
+        Log.i(VERIFY, "Creative key=" + lens.key + " lightPaint=" + paint.values + " timelapse=" +
+            options.map { it.size to it.fps }.distinct())
+        return lens.copy(timelapseOptions = options, lightPaintSizes = paint)
+    }
+
     fun forLens(lens: LensCapabilities): VideoCapabilities {
         val child = read(lens.key)
         val options = if (audio.sources.isEmpty() || audio.bitrates.isEmpty() || audio.sampleRates.isEmpty()) {

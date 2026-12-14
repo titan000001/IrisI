@@ -2,6 +2,8 @@ package dev.iris.camera
 
 import kotlin.math.abs
 
+internal const val PREVIEW_PIXEL_BUDGET = 2_100_000L
+
 enum class Facing { BACK, FRONT, EXTERNAL, UNKNOWN }
 
 data class Dimensions(val width: Int, val height: Int) {
@@ -77,6 +79,8 @@ data class LensCapabilities(
     val manual: ManualCapabilities = ManualCapabilities(),
     val jpegSupported: Boolean = false,
     val video: VideoCapabilities = VideoCapabilities(),
+    val lightPaintSizes: Map<LensRoute, Dimensions> = emptyMap(),
+    val timelapseOptions: List<VideoOption> = emptyList(),
 ) {
     val detents by lazy { ManualDetents.from(this) }
     val pipelines get() = video.options.map { it.pipeline }.toSet()
@@ -183,7 +187,7 @@ internal data class CameraInfo(
             .thenBy { if (it.area > PREVIEW_PIXEL_BUDGET) it.area else -it.area }
     )
 
-    private companion object { const val PREVIEW_PIXEL_BUDGET = 2_100_000L }
+
 
     // Approximate the field-of-view match, accounting for differing sensor widths.
     // Only capture results can identify the lens actually selected by the OEM.

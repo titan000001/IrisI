@@ -22,6 +22,7 @@ import dev.iris.viewfinder.Viewfinder
 import dev.iris.render.GpuRenderEngine
 
 class MainActivity : ComponentActivity() {
+    private lateinit var level: DeviceLevelSensor
     private lateinit var camera: CameraSessionController
     private var granted by mutableStateOf(false)
     private var pendingLut by mutableStateOf<android.net.Uri?>(null)
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         camera = CameraSessionController(applicationContext, GpuRenderEngine(applicationContext))
         granted = hasCameraPermission()
+        level = DeviceLevelSensor(this, camera::accept)
         setContent {
             val state by camera.state.collectAsStateWithLifecycle()
             androidx.compose.runtime.LaunchedEffect(state.gpuAvailable, pendingLut) {
@@ -73,7 +75,8 @@ class MainActivity : ComponentActivity() {
             microphone.launch(Manifest.permission.RECORD_AUDIO)
         } else if (Build.VERSION.SDK_INT == 28 &&
             (intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst ||
-                intent == CameraIntent.StartRecording) &&
+                intent == CameraIntent.StartRecording || intent == CameraIntent.StartTimelapse ||
+                intent == CameraIntent.StartLightPaint) &&
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -85,11 +88,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        level.resume()
         granted = hasCameraPermission()
         if (granted) camera.accept(CameraIntent.Start)
     }
 
     override fun onPause() {
+        level.pause()
         camera.accept(CameraIntent.Stop)
         super.onPause()
     }

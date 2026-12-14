@@ -15,7 +15,10 @@ import java.util.concurrent.atomic.AtomicLong
 /** The GL looper serializes input, preview, codec swaps and the encoder EOS barrier. */
 internal class GpuSession(
     private val plan: RenderPlan, assets: AssetManager, private val load: (LutAsset) -> CubeLut,
-) : RenderSession {
+) : RenderSession, LightPaintSession {
+    private val preview = PreviewPass(plan, assets)
+    private var paint: LightPaintAccumulator? = null
+    private var interval: IntervalClock? = null
     private val thread = HandlerThread("Iris-GL").apply { start() }
     private val handler = Handler(thread.looper)
     private val pending = AtomicInteger()
@@ -44,6 +47,7 @@ internal class GpuSession(
             sync {
                 egl.init(plan)
                 shader = GradeProgram(plan, assets)
+                paint = plan.lightPaintSize?.let { LightPaintAccumulator(assets, it, plan.onFrameCount) }
                 packed = plan.p010?.let { P010Output(assets, requireNotNull(plan.option), it) }
                 if (pipeline == VideoPipelineMode.CLEAN_GPU) {
                     val stream = shader.cameraTexture()
@@ -110,26 +114,35 @@ internal class GpuSession(
         if (timestamp <= lastTimestamp) return
         val looks = plan.looks()
         shader.select(looks.activeLut, load)
-        baked = looks.bakeFor(profile)
-        if (lastTimestamp != 0L) {
+        val clock = interval
+        baked = plan.timelapseIntervalMs == null && looks.bakeFor(profile)
+        if (lastTimestamp != 0L && clock == null) {
             val fps = plan.option?.fps ?: 0
             val intervals = ((timestamp - lastTimestamp) * fps + 500_000_000L) / 1_000_000_000L
             gaps += (intervals - 1).coerceAtLeast(0)
         }
         lastTimestamp = timestamp
-        if (timestamp >= startNs) {
+        if (timestamp >= startNs && (clock == null || clock.due(timestamp))) {
+            val pts = clock?.ptsNs(submitted) ?: timestamp
+            val before = submitted
             val pack = packed
             if (pack != null) {
-                if (pack.submit(shader, baked, submitted == 0L, timestamp)) submitted++ else codecDrops++
+                if (pack.submit(shader, baked, submitted == 0L, pts)) submitted++ else codecDrops++
             } else {
                 egl.bind(true)
                 shader.draw(true, baked, submitted == 0L)
-                egl.swap(timestamp)
+                egl.swap(pts)
                 submitted++
                 egl.bind(false)
             }
+            if (clock != null && submitted > before) {
+                plan.onFrameCount(submitted)
+                if (submitted <= 6 || submitted % 60 == 0L) {
+                    Log.i(VERIFY, "Timelapse GPU frame=$submitted sourceNs=$timestamp ptsNs=$pts profile=$profile")
+                }
+            }
         }
-        shader.draw(false, looks.activeLut != null)
+        preview.draw(shader, looks.activeLut != null && paint == null, paint?.update(shader), now)
         egl.swap()
         frameMs = (System.nanoTime() - now) / 1e6f
         if (now - reportedNs >= 250_000_000L || reportedNs == 0L) {
@@ -140,18 +153,30 @@ internal class GpuSession(
         }
     }
 
-    private fun stats() = GpuTelemetry(pipeline, plan.option?.inputSize ?: plan.preview.size,
-        plan.option?.size ?: plan.preview.size, submitted, maxOf(gaps, rejected.get()) + codecDrops,
+    private fun stats() = GpuTelemetry(pipeline, plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size,
+        plan.option?.size ?: plan.lightPaintSize ?: plan.preview.size, submitted,
+        if (interval != null) codecDrops else maxOf(gaps, rejected.get()) + codecDrops,
         frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp)
 
     override fun checkHealth() {
         error?.let { throw IllegalStateException("GPU $pipeline failed: " + it.message, it) }
     }
 
+    private fun painting(): LightPaintAccumulator {
+        checkHealth()
+        return checkNotNull(paint) { "No light painting stream" }
+    }
+
+    override fun startLightPaint(blend: LightPaintBlendMode) = sync { painting().start(blend) }
+    override fun pauseLightPaint() = sync { painting().pause() }
+    override fun resetLightPaint() = sync { painting().reset() }
+    override fun readLightPaint() = sync { painting().read() }
+
     override fun beginRecording() = sync {
         checkHealth()
         check((plan.encoder != null || packed != null) && startNs == Long.MAX_VALUE)
         codecDrops = 0L
+        interval = plan.timelapseIntervalMs?.let { IntervalClock(it, requireNotNull(plan.option).fps) }
         startNs = System.nanoTime()
         lastTimestamp = 0L
         gaps = 0L

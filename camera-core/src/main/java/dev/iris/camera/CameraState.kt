@@ -9,6 +9,28 @@ sealed interface CameraIntent {
     data class AttachPreview(val surface: Surface, val size: Dimensions, val token: Long) : CameraIntent
     data class DetachPreview(val token: Long) : CameraIntent
 
+    sealed interface Monitoring : CameraIntent
+    data class SetHistogram(val enabled: Boolean) : Monitoring
+    data class SetZebras(val enabled: Boolean) : Monitoring
+    data class SetZebraThreshold(val ire: Int) : Monitoring
+    data class SetFocusPeaking(val enabled: Boolean) : Monitoring
+    data class SetLeveler(val enabled: Boolean) : Monitoring
+    data class SetFrameGuide(val guide: FrameGuide) : Monitoring
+    data class DeviceLevel(val level: DeviceLevelState?) : Monitoring
+
+    sealed interface Creative : CameraIntent
+    data class SetTimelapseInterval(val ms: Long) : Creative
+    data class SetTimelapseFps(val fps: Int) : Creative
+    data class SetTimelapseProfile(val profile: TimelapseProfile) : Creative
+    data class SetTimelapseBitrate(val bps: Int) : Creative
+    data object StartTimelapse : Creative
+    data object StopTimelapse : Creative
+    data class SetLightPaintBlend(val blend: LightPaintBlendMode) : Creative
+    data object StartLightPaint : Creative
+    data object PauseLightPaint : Creative
+    data object StopAndSaveLightPaint : Creative
+    data object ResetLightPaint : Creative
+
     sealed interface Video : CameraIntent
     data class SetPipeline(val pipeline: VideoPipelineMode) : Video
     sealed interface Look : CameraIntent
@@ -111,7 +133,42 @@ data class CameraTelemetry(
 
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
 
-enum class CameraMode { PHOTO, VIDEO }
+enum class CameraMode { PHOTO, VIDEO, TIMELAPSE, LIGHT_PAINT }
+enum class FrameGuide { NONE, GRID_3X3, RATIO_2_39, RATIO_16_9, RATIO_4_3, RATIO_1_1 }
+enum class TimelapseProfile { LOG_10BIT, REC_709 }
+enum class LightPaintBlendMode { LIGHTEN, ADDITIVE }
+enum class CreativePhase { IDLE, LOCKING, ACTIVE, PAUSED, SAVING }
+
+data class HistogramData(val luma: List<Float>, val red: List<Float>, val green: List<Float>, val blue: List<Float>)
+data class DeviceLevelState(val rollDegrees: Float, val pitchDegrees: Float, val isLevel: Boolean)
+data class MonitoringSettings(
+    val showHistogram: Boolean = false,
+    val showZebras: Boolean = false,
+    val zebraThresholdIre: Int = 95,
+    val showFocusPeaking: Boolean = false,
+    val showLeveler: Boolean = false,
+    val frameGuide: FrameGuide = FrameGuide.NONE,
+)
+
+data class CreativeStatus(
+    val timelapseIntervalMs: Long = 1000L,
+    val timelapseOutputFps: Int = 24,
+    val timelapseProfile: TimelapseProfile = TimelapseProfile.LOG_10BIT,
+    val timelapseBitrate: Int = 50_000_000,
+    val lightPaintBlendMode: LightPaintBlendMode = LightPaintBlendMode.LIGHTEN,
+    val phase: CreativePhase = CreativePhase.IDLE,
+    val frames: Long = 0,
+    val elapsedMs: Long = 0,
+    val lastSavedPath: String? = null,
+    val error: String? = null,
+) {
+    val busy get() = phase != CreativePhase.IDLE
+    companion object {
+        val intervals = listOf(1000L, 2000L, 5000L, 10000L, 30000L)
+        val rates = listOf(24, 30)
+    }
+}
+
 enum class VideoPipelineMode { RAW_ISP, CLEAN_GPU }
 enum class ColorProfile { REC_709, HLG_10BIT, LOG }
 enum class MicSource { CAMCORDER, MIC, UNPROCESSED }
@@ -248,6 +305,10 @@ data class CameraState(
     val luts: List<LutAsset> = emptyList(),
     val lookError: String? = null,
     val gpuAvailable: Boolean = false,
+    val monitoring: MonitoringSettings = MonitoringSettings(),
+    val histogram: HistogramData? = null,
+    val deviceLevel: DeviceLevelState? = null,
+    val creative: CreativeStatus = CreativeStatus(),
 ) {
     val activeLut get() = looks.activeLut
     val lutBakeIn get() = looks.lutBakeIn
