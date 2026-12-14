@@ -14,6 +14,7 @@ import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -40,12 +41,13 @@ class CameraSessionController(context: Context) : AutoCloseable {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engine = SessionEngine<Surface>(
-        scope, deviceLock, CameraDiscovery(manager)::discover,
+        scope, deviceLock, CameraDiscovery(manager, context.getSystemService(AudioManager::class.java))::discover,
         CameraPreview(manager, context.mainExecutor, context.applicationContext, captures)::stream,
         log = { text ->
             text.chunked(2500).forEachIndexed { index, part -> Log.i(VERIFY, "[$index] $part") }
         },
         captures = captures,
+        videoStream = VideoRecorder(context.applicationContext, manager)::stream,
     )
     val state: StateFlow<CameraState> = engine.state
 
@@ -58,6 +60,7 @@ class CameraSessionController(context: Context) : AutoCloseable {
             is CameraIntent.DetachPreview -> engine.detach(intent.token)
             is CameraIntent.Control -> engine.control(intent)
             is CameraIntent.Capture -> engine.capture(intent)
+            is CameraIntent.Video -> engine.video(intent)
         }
     }
 
@@ -78,6 +81,7 @@ internal class ManualRequests(
     private val sensor: Dimensions?,
     private val boundId: String?,
     private val parent: ManualCapabilities?,
+    private val videoIntervalNs: Long? = null,
 ) {
     private val physical = boundId?.takeIf {
         lens.manual.run { physicalIso || physicalExposure || physicalFrameDuration }
@@ -133,8 +137,12 @@ internal class ManualRequests(
                 seededTime = pair.exposureTimeNs.takeIf { controls.exposureTimeNs == null }
             }
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            val exposure = if (stillMinNs != null) pair.exposureTimeNs else Manual3AMath.previewTime(
-                pair.exposureTimeNs, previewIntervalNs, requireNotNull(lens.exposureTimeRangeNs))
+            val exposure = when {
+                stillMinNs != null -> pair.exposureTimeNs
+                videoIntervalNs != null -> minOf(pair.exposureTimeNs, videoIntervalNs)
+                else -> Manual3AMath.previewTime(pair.exposureTimeNs, previewIntervalNs,
+                    requireNotNull(lens.exposureTimeRangeNs))
+            }
             // Keep the logical request legal even when the physical camera has a wider range.
             set(CaptureRequest.SENSOR_SENSITIVITY, parent?.isoRange?.let { pair.iso.coerceIn(it) } ?: pair.iso)
             val logicalExposure = parent?.exposureTimeRangeNs?.let { exposure.coerceIn(it) } ?: exposure
@@ -143,9 +151,9 @@ internal class ManualRequests(
                 if (lens.manual.physicalIso) setPhysicalCameraKey(CaptureRequest.SENSOR_SENSITIVITY, pair.iso, physical)
                 if (lens.manual.physicalExposure) setPhysicalCameraKey(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure, physical)
             }
-            if (stillMinNs != null) {
+            if (stillMinNs != null || videoIntervalNs != null) {
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, null)
-                val duration = maxOf(stillMinNs, exposure, logicalExposure)
+                val duration = maxOf(stillMinNs ?: requireNotNull(videoIntervalNs), exposure, logicalExposure)
                 set(CaptureRequest.SENSOR_FRAME_DURATION, duration)
                 if (physical != null && lens.manual.physicalFrameDuration) {
                     setPhysicalCameraKey(CaptureRequest.SENSOR_FRAME_DURATION, duration, physical)

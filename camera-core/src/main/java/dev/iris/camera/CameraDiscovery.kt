@@ -4,11 +4,12 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics as Keys
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import android.view.SurfaceHolder
 
-class CameraDiscovery(private val manager: CameraManager) {
+class CameraDiscovery(private val manager: CameraManager, private val audioManager: AudioManager) {
     fun discover(): LensCapabilityMap {
         val openable = manager.cameraIdList.toSet()
         val direct = openable.mapNotNull { read(it, openable = true) }
@@ -16,7 +17,15 @@ class CameraDiscovery(private val manager: CameraManager) {
         val children = hidden.mapNotNull { read(it, openable = false) }
         val cameras = direct + children
         cameras.forEach { Log.i(VERIFY, "Characteristics id=${it.id} openable=${it.openable} ${it.manual}") }
-        return LensCapabilityMap.group(cameras)
+        val map = LensCapabilityMap.group(cameras)
+        // A missing or malformed optional codec must never remove a working photo route.
+        val video = VideoDiscovery(manager, audioManager)
+        return map.copy(lenses = map.lenses.map { lens ->
+            runCatching { lens.copy(video = video.forLens(lens)) }.getOrElse { error ->
+                Log.w(VERIFY, "Video discovery failed key=${lens.key}", error)
+                lens
+            }
+        })
     }
 
     // One inaccessible child (or a disconnected external device) must not drop the other lenses.

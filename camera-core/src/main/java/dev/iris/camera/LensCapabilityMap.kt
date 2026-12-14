@@ -76,6 +76,7 @@ data class LensCapabilities(
     val zoomRatioRange: ClosedFloatingPointRange<Float>?,
     val manual: ManualCapabilities = ManualCapabilities(),
     val jpegSupported: Boolean = false,
+    val video: VideoCapabilities = VideoCapabilities(),
 ) {
     val detents by lazy { ManualDetents.from(this) }
     val supportsManualSensor get() = manual.supportsManualSensor

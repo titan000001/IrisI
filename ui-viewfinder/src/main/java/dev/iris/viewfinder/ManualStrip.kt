@@ -61,9 +61,12 @@ private fun Boolean?.lockState() = when (this) {
     null -> "—"
 }
 
-internal fun CaptureTelemetry.readout(step: Float?): String {
+internal fun CaptureTelemetry.readout(step: Float?, compact: Boolean = false): String {
+    val exposure = "ISO ${iso ?: "—"}  ·  ${exposureTimeNs?.shutter() ?: "—"}  ·  EV ${evSteps?.ev(step) ?: "—"}"
+    if (compact) return "$exposure\nFocus ${focusDistance?.short() ?: "—"}  ·  WB ${awbMode ?: "—"}\n" +
+        "AE lock ${aeLocked.lockState()}  ·  AF lock ${afLocked.lockState()}"
     val rggb = gains?.run { "${red.short()} ${greenEven.short()} ${greenOdd.short()} ${blue.short()}" }
-    return "ISO ${iso ?: "—"}  ·  ${exposureTimeNs?.shutter() ?: "—"}  ·  EV ${evSteps?.ev(step) ?: "—"}\n" +
+    return "$exposure\n" +
         "Focus ${focusDistance?.short() ?: "—"}  ·  AF ${afState ?: "—"}\n" +
         "WB ${awbMode ?: "—"}  ·  RGGB ${rggb ?: "—"}\n" +
         "AE lock ${aeLocked.lockState()}  ·  AF lock ${afLocked.lockState()}"

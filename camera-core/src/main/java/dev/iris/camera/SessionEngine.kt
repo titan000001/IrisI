@@ -26,6 +26,10 @@ internal class SessionEngine<S : Any>(
     ) -> Unit,
     private val log: (String) -> Unit,
     private val captures: CaptureBridge = CaptureBridge(),
+    private val videoStream: (suspend (
+        S, LensCapabilityMap, LensCapabilities, PreviewSpec, StateFlow<ManualControls>,
+        VideoSettings, VideoSession, (CameraTelemetry) -> Unit,
+    ) -> Unit)? = null,
 ) {
     private data class Target<S>(
         val started: Boolean = false,
@@ -35,6 +39,8 @@ internal class SessionEngine<S : Any>(
         val token: Long = -1,
         val attempt: Int = 0,
         val revision: Long = 0,
+        val mode: CameraMode = CameraMode.PHOTO,
+        val settings: VideoSettings? = null,
     )
 
     private val wanted = MutableStateFlow(Target<S>())
@@ -42,6 +48,7 @@ internal class SessionEngine<S : Any>(
     // Controls update the open stream without changing its lifecycle target.
     private val controls = MutableStateFlow(ManualControls())
     private var expireTap: Job? = null
+    @Volatile private var videoSession: VideoSession? = null
     val state = current.asStateFlow()
 
     init {
@@ -63,7 +70,32 @@ internal class SessionEngine<S : Any>(
     fun start() = wanted.update { it.copy(started = true) }
 
     fun capture(intent: CameraIntent.Capture) {
-        if (state.value.phase == CameraPhase.STREAMING) captures.send(intent)
+        if (state.value.phase == CameraPhase.STREAMING && wanted.value.mode == CameraMode.PHOTO) captures.send(intent)
+    }
+
+    @Synchronized
+    fun video(intent: CameraIntent.Video) {
+        val state = current.value
+        val target = wanted.value
+        if (intent == CameraIntent.StopRecording) {
+            videoSession?.stop()
+            return
+        }
+        if (state.capture.inFlight || state.capture.bursting || state.video.phase != RecordingPhase.IDLE) return
+        if (intent is CameraIntent.SetMode) {
+            if (target.mode != intent.mode) wanted.update { it.copy(mode = intent.mode, attempt = 0) }
+            return
+        }
+        if (target.mode != CameraMode.VIDEO || state.mode != CameraMode.VIDEO) return
+        if (intent == CameraIntent.StartRecording) {
+            if (state.phase == CameraPhase.STREAMING && state.message == null &&
+                (state.video.settings?.option?.profile != ColorProfile.LOG || state.video.logAccepted == true)
+            ) videoSession?.start()
+            return
+        }
+        val caps = state.activeLens?.video ?: return
+        val next = caps.resolve(target.settings ?: state.video.settings, intent) ?: return
+        wanted.update { it.copy(settings = next, attempt = 0) }
     }
     // Preserve the lifecycle boundary even if resume arrives before the collector runs.
     fun stop() = wanted.update { it.copy(started = false, attempt = 0, revision = it.revision + 1) }
@@ -117,7 +149,9 @@ internal class SessionEngine<S : Any>(
 
     fun select(key: String) {
         val snapshot = current.value
-        if (snapshot.map.lenses.none { it.key == key }) return
+        if (snapshot.video.phase != RecordingPhase.IDLE) return
+        val lens = snapshot.map.lenses.find { it.key == key } ?: return
+        if (wanted.value.mode == CameraMode.VIDEO && lens.video.options.isEmpty()) return
         wanted.update {
             if (it.key == key && snapshot.phase != CameraPhase.ERROR) it
             else it.copy(key = key, attempt = 0, revision = it.revision + 1)
@@ -137,13 +171,13 @@ internal class SessionEngine<S : Any>(
         if (!target.started) {
             synchronized(this) {
                 expireTap?.cancel()
-                current.value = CameraState()
+                current.value = CameraState(video = VideoStatus(lastSavedPath = current.value.video.lastSavedPath))
             }
             return
         }
         val before = current.value
         val map = before.map.takeIf { it.lenses.isNotEmpty() } ?: run {
-            current.value = CameraState(phase = CameraPhase.DISCOVERING)
+            current.value = CameraState(phase = CameraPhase.DISCOVERING, video = before.video)
             discover().also { map -> log("Discovered lenses=${map.lenses.map { it.key }}") }
         }
         currentCoroutineContext().ensureActive()
@@ -153,11 +187,26 @@ internal class SessionEngine<S : Any>(
             return
         }
         // Prefer the best advertised size on each route, then try alternate sizes.
-        val plans = selected.routes.map { it to it.sizes.first() } + selected.routes.flatMap { route ->
+        val settings = if (target.mode == CameraMode.VIDEO) selected.video.resolve(target.settings) else null
+        val videoPlans = settings?.previewPlans(selected.video).orEmpty()
+        val plans = if (target.mode == CameraMode.VIDEO) videoPlans.map { it.first.route to it.second }
+        else selected.routes.map { it to it.sizes.first() } + selected.routes.flatMap { route ->
             route.sizes.drop(1).take(2).map { route to it }
         }
+        if (target.attempt !in plans.indices) {
+            current.value = CameraState(CameraPhase.ERROR, map, selected.key,
+                activeLens = selected, mode = target.mode, message = "No compatible video combination")
+            return
+        }
+        val take = settings?.copy(option = videoPlans[target.attempt].first)
         val (route, size) = plans[target.attempt]
-        val lens = selected.forRoute(route, map)
+        val routed = selected.forRoute(route, map)
+        // The shutter dial and request builder must agree on the longest exposure at this cadence.
+        val lens = if (take == null) routed else routed.copy(manual = routed.manual.copy(
+            exposureTimeRangeNs = routed.exposureTimeRangeNs?.let { range ->
+                (range.first..minOf(range.last, 1_000_000_000L / take.option.fps)).takeUnless { it.isEmpty() }
+            },
+        ))
         val spec = PreviewSpec(size, route.sensorOrientation, lens.facing)
         val waiting = synchronized(this) {
             if (wanted.value != target) return
@@ -166,7 +215,11 @@ internal class SessionEngine<S : Any>(
             if (next != controls.value) log("Clamped key=${lens.key} $next")
             controls.value = next
             CameraState(CameraPhase.WAITING_FOR_SURFACE, map, lens.key, spec,
-                activeLens = lens, controls = next).also { current.value = it }
+                activeLens = lens, controls = next, mode = target.mode,
+                video = VideoStatus(settings = take, lastSavedPath = before.video.lastSavedPath,
+                    actual = before.video.actual.takeIf { take != null && take == before.video.settings },
+                    error = before.video.error.takeIf { take != null && take == before.video.settings })
+            ).also { current.value = it }
         }
         if (target.size != size || target.surface == null) {
             if (target.surface != null) {
@@ -187,7 +240,7 @@ internal class SessionEngine<S : Any>(
             try {
                 log("Opening key=${lens.key} size=$size camera=${route.cameraId} " +
                     "route=${route.javaClass.simpleName} effective=${lens.manual}")
-                stream(route, target.surface, map, lens, spec, controls.asStateFlow()) { frame ->
+                val report: (CameraTelemetry) -> Unit = { frame ->
                     if (wanted.value == target) {
                         val mismatch = when (route) {
                             is LensRoute.DirectOpen -> false
@@ -199,6 +252,22 @@ internal class SessionEngine<S : Any>(
                             message = if (mismatch) "Requested lens unconfirmed" else null) }
                     }
                 }
+                if (take == null) {
+                    stream(route, target.surface, map, lens, spec, controls.asStateFlow(), report)
+                } else {
+                    val session = VideoSession { change ->
+                        current.update { it.copy(video = change(it.video)) }
+                    }
+                    videoSession = session
+                    try {
+                        checkNotNull(videoStream)(target.surface, map, lens, spec,
+                            controls.asStateFlow(), take, session, report)
+                    } finally {
+                        videoSession = null
+                    }
+                    // A surface-input codec is single use after EOS. Reopen the same plan.
+                    wanted.compareAndSet(target, target.copy(revision = target.revision + 1))
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -207,10 +276,31 @@ internal class SessionEngine<S : Any>(
                 if (target.attempt < plans.lastIndex && error !is SecurityException) {
                     wanted.compareAndSet(target, target.copy(attempt = target.attempt + 1))
                 } else {
-                    current.value = waiting.copy(phase = CameraPhase.ERROR, message = "Preview unavailable · tap a lens to retry")
+                    current.value = waiting.copy(phase = CameraPhase.ERROR, message = if (take == null)
+                        "Preview unavailable · tap a lens to retry" else "Video unavailable · ${error.message}")
                 }
             }
         }
+    }
+}
+
+/** A one-shot request mailbox belonging to exactly one configured camera session. */
+internal class VideoSession(val update: ((VideoStatus) -> VideoStatus) -> Unit) {
+    @Volatile var requested = false
+        private set
+    @Volatile var stopping = false
+        private set
+
+    fun start() {
+        if (requested) return
+        update { it.copy(phase = RecordingPhase.RECORDING, actual = null, elapsedMs = 0, error = null) }
+        requested = true
+    }
+
+    fun stop() {
+        if (!requested) return
+        update { it.copy(phase = RecordingPhase.STOPPING) }
+        stopping = true
     }
 }
 

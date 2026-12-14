@@ -232,7 +232,7 @@ internal class CameraPreview(
         error("No supported preview session")
     }
 
-    private class Owner {
+    internal class Owner {
         var stills: StillSession? = null
         val opened = CompletableDeferred<CameraDevice>()
         val configuring = AtomicReference<CompletableDeferred<CameraCaptureSession?>>()
@@ -311,14 +311,14 @@ internal class CameraPreview(
 }
 
 @Suppress("DEPRECATION") // API 28–30 exposes physicalCameraResults.
-private fun TotalCaptureResult.physicalResult(route: LensRoute): CaptureResult? {
+internal fun TotalCaptureResult.physicalResult(route: LensRoute): CaptureResult? {
     val id = (route as? LensRoute.LogicalPhysicalSurface)?.physicalId
         ?: if (Build.VERSION.SDK_INT >= 29) get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null
     if (id == null) return null
     return if (Build.VERSION.SDK_INT >= 31) physicalCameraTotalResults[id] else physicalCameraResults[id]
 }
 
-private fun TotalCaptureResult.telemetry(
+internal fun TotalCaptureResult.telemetry(
     openedId: String, route: LensRoute, map: LensCapabilityMap, physical: CaptureResult?,
 ): CameraTelemetry {
     val activeId = if (Build.VERSION.SDK_INT >= 29) get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null

@@ -9,6 +9,19 @@ sealed interface CameraIntent {
     data class AttachPreview(val surface: Surface, val size: Dimensions, val token: Long) : CameraIntent
     data class DetachPreview(val token: Long) : CameraIntent
 
+    sealed interface Video : CameraIntent
+    data class SetMode(val mode: CameraMode) : Video
+    data class SetVideoSize(val size: Dimensions) : Video
+    data class SetFrameRate(val fps: Int) : Video
+    data class SetProfile(val profile: ColorProfile) : Video
+    data class SetVideoBitrate(val bps: Int) : Video
+    data class SetMicSource(val source: MicSource) : Video
+    data class SetAudioDevice(val deviceId: Int?) : Video
+    data class SetSampleRate(val hz: Int) : Video
+    data class SetAudioBitrate(val bps: Int) : Video
+    data object StartRecording : Video
+    data object StopRecording : Video
+
     sealed interface Capture : CameraIntent
     data object CaptureStill : Capture
     data object StartBurst : Capture
@@ -88,6 +101,83 @@ data class CameraTelemetry(
 
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
 
+enum class CameraMode { PHOTO, VIDEO }
+enum class ColorProfile { REC_709, HLG_10BIT, LOG }
+enum class MicSource { CAMCORDER, MIC, UNPROCESSED }
+enum class RecordingPhase { IDLE, RECORDING, STOPPING }
+
+/** One exact camera/encoder combination. Rates are in frames or bits per second. */
+data class VideoOption(
+    val size: Dimensions,
+    val openGate: Boolean,
+    val fps: Int,
+    val profile: ColorProfile,
+    val encoderName: String,
+    val mime: String,
+    val bitrateRange: IntRange,
+    val route: LensRoute,
+    val aeRange: IntRange = fps..fps,
+    val hlgPreview: Boolean = false,
+    val logPoints: Int = 0,
+    val previewSizes: List<Dimensions> = route.sizes,
+) {
+    val bitratePresets get() = listOf(20, 35, 50, 75, 100, 125, 150, 200, 250, 300)
+        .map { (it * 1_000_000).coerceIn(bitrateRange) }.distinct()
+}
+
+data class AudioInput(val id: Int, val name: String, val sampleRates: List<Int>)
+data class AudioCapabilities(
+    val inputs: List<AudioInput> = emptyList(),
+    val sources: List<MicSource> = emptyList(),
+    val sampleRates: List<Int> = emptyList(),
+    val bitrates: List<Int> = emptyList(),
+) {
+    fun ratesFor(deviceId: Int?) = inputs.find { it.id == deviceId }?.sampleRates ?: sampleRates
+}
+
+data class VideoCapabilities(
+    val options: List<VideoOption> = emptyList(),
+    val profileConstraints: Map<Long, Set<Long>> = emptyMap(),
+    val tonemapMaxPoints: Int = 0,
+    val audio: AudioCapabilities = AudioCapabilities(),
+)
+
+data class AudioSettings(
+    val source: MicSource = MicSource.CAMCORDER,
+    val deviceId: Int? = null,
+    val sampleRate: Int = 48_000,
+    val bitrate: Int = 192_000,
+)
+
+data class VideoSettings(val option: VideoOption, val bitrate: Int, val audio: AudioSettings)
+data class AudioLevel(val peakDbfs: Float, val rmsDbfs: Float)
+
+/** Populated only from codec output formats or measured samples. */
+data class EncoderTelemetry(
+    val size: Dimensions,
+    val mime: String,
+    val bitrate: Int?,
+    val profile: ColorProfile?,
+    val bitDepth: Int? = null,
+    val colorStandard: Int? = null,
+    val colorTransfer: Int? = null,
+    val audioMime: String? = null,
+    val sampleRate: Int? = null,
+    val channels: Int? = null,
+    val audioBitrate: Int? = null,
+)
+
+data class VideoStatus(
+    val settings: VideoSettings? = null,
+    val phase: RecordingPhase = RecordingPhase.IDLE,
+    val elapsedMs: Long = 0,
+    val levels: List<AudioLevel> = emptyList(),
+    val actual: EncoderTelemetry? = null,
+    val logAccepted: Boolean? = null,
+    val lastSavedPath: String? = null,
+    val error: String? = null,
+)
+
 enum class CaptureMode { RAW_DNG, CLEAN_JPEG, RAW_BURST }
 
 object BurstOptions {
@@ -135,6 +225,8 @@ data class CameraState(
     val controls: ManualControls = ManualControls(),
     val activeLens: LensCapabilities? = null,
     val capture: CaptureStatus = CaptureStatus(),
+    val mode: CameraMode = CameraMode.PHOTO,
+    val video: VideoStatus = VideoStatus(),
 ) {
     val detents get() = activeLens?.detents ?: ManualDetents.EMPTY
     val burstLimit get() = capture.burstLimit

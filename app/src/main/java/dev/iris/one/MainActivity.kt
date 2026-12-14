@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,12 +16,17 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.iris.camera.CameraIntent
+import dev.iris.camera.CameraMode
 import dev.iris.camera.CameraSessionController
 import dev.iris.viewfinder.Viewfinder
 
 class MainActivity : ComponentActivity() {
     private lateinit var camera: CameraSessionController
     private var granted by mutableStateOf(false)
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) camera.accept(CameraIntent.SetMode(CameraMode.VIDEO))
+        else Toast.makeText(this, "Microphone permission is required for video with audio.", Toast.LENGTH_LONG).show()
+    }
     private val legacyStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         // The dialog can stop the camera. Never fire a delayed shutter on return.
         val message = if (allowed) "Ready to save. Tap the shutter again." else "Storage access is required to save in DCIM."
@@ -36,6 +42,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         camera = CameraSessionController(applicationContext)
         granted = hasCameraPermission()
         setContent {
@@ -47,8 +54,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatch(intent: CameraIntent) {
-        if (Build.VERSION.SDK_INT == 28 &&
-            (intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst) &&
+        if (intent == CameraIntent.SetMode(CameraMode.VIDEO) &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (Build.VERSION.SDK_INT == 28 &&
+            (intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst ||
+                intent == CameraIntent.StartRecording) &&
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.iris.camera.BurstOptions
 import dev.iris.camera.CameraIntent
+import dev.iris.camera.CameraMode
 import dev.iris.camera.CameraPhase
 import dev.iris.camera.CameraState
 import dev.iris.camera.CameraTelemetry
@@ -66,6 +67,7 @@ import dev.iris.camera.Facing
 import dev.iris.camera.LensCapabilities
 import dev.iris.camera.MeteringPoint
 import dev.iris.camera.PreviewSpec
+import dev.iris.camera.RecordingPhase
 import java.util.concurrent.atomic.AtomicLong
 
 @Composable
@@ -74,12 +76,16 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
         val landscape = maxWidth > maxHeight && maxWidth >= 540.dp
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
-        val status = listOfNotNull(state.capture.error, state.telemetry?.readout(lens), state.message,
+        val video = state.mode == CameraMode.VIDEO
+        val status = if (video) listOfNotNull(state.video.error, state.message, state.video.readout(),
+            state.telemetry?.readout(lens, compact = true)).joinToString("\n")
+        else listOfNotNull(state.capture.error, state.telemetry?.readout(lens), state.message,
             state.capture.savedReadout()).joinToString("\n")
         Box(Modifier.fillMaxSize().padding(end = panel), contentAlignment = Alignment.Center) {
             state.preview?.let { Preview(it, state, onIntent) }
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (status.isNotBlank()) {
                     BasicText(
@@ -99,14 +105,19 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
                         style = TextStyle(color = Accent, fontSize = 14.sp, fontFamily = FontFamily.Monospace))
                 }
             }
-            LensSelector(state.map.lenses, state.selectedKey, Modifier,
-                enabled = !state.capture.inFlight && !state.capture.bursting) {
+            if (video) AudioMeter(state.video.levels)
+            val lenses = remember(state.map, video) {
+                state.map.lenses.filter { !video || it.video.options.isNotEmpty() }
+            }
+            LensSelector(lenses, state.selectedKey, Modifier,
+                enabled = !state.capture.inFlight && !state.capture.bursting &&
+                    state.video.phase == RecordingPhase.IDLE) {
                 onIntent(CameraIntent.SwitchLens(it))
             }
             if (!landscape) Controls(state, onIntent)
         }
         if (landscape) {
-            Column(Modifier.width(panel).align(Alignment.CenterEnd).verticalScroll(rememberScrollState())) {
+            Column(Modifier.width(panel).align(Alignment.CenterEnd)) {
                 Controls(state, onIntent)
             }
         }
@@ -116,10 +127,24 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
 @Composable
 private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit) {
     val lens = state.activeLens ?: return
-    if (state.phase == CameraPhase.STREAMING) {
-        ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
-        val supportsAeb = if (state.controls.manualExposure) lens.supportsManualExposure else lens.supportsEv
-        CaptureBar(lens, state.capture, supportsAeb, onIntent)
+    val streaming = state.phase == CameraPhase.STREAMING
+    val video = state.mode == CameraMode.VIDEO
+    Column(Modifier.fillMaxWidth().background(Color.Black).pointerInput(Unit) { detectTapGestures { } },
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        // Keep Stop and the clock in reach with an expanded dial on a short landscape display.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            if (streaming) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
+            if (video || lens.video.options.isNotEmpty()) {
+                ModeSwitcher(state.mode, !state.capture.inFlight && !state.capture.bursting &&
+                    state.video.phase == RecordingPhase.IDLE, onIntent)
+            }
+            if (streaming && !video) {
+                val supportsAeb = if (state.controls.manualExposure) lens.supportsManualExposure else lens.supportsEv
+                CaptureBar(lens, state.capture, supportsAeb, onIntent)
+            }
+        }
+        if (video) RecordBar(lens.video, state.video, streaming && state.message == null, onIntent)
     }
 }
 
@@ -226,11 +251,13 @@ private fun BurstPill(label: String, active: Boolean, enabled: Boolean, onClick:
     }
 }
 
-private fun CameraTelemetry.readout(lens: LensCapabilities?): String {
+private fun CameraTelemetry.readout(lens: LensCapabilities?, compact: Boolean = false): String {
     val focal = focalLengthMm?.let { "${it.short()} mm" } ?: "—"
     val zoom = zoomRatio?.let { "${it.short()}×" } ?: "—"
     val array = activeArray?.let { "${it.width}×${it.height}" } ?: "—"
     val output = outputPhysicalId?.takeIf { it != activePhysicalId }?.let { "Output $it  ·  " }.orEmpty()
+    if (compact) return "Camera $openedId  ·  Physical ${activePhysicalId ?: "—"}  ·  $focal\n" +
+        output + capture.readout(lens?.aeCompensationStep, compact = true)
     return "Camera $openedId  ·  Physical ${activePhysicalId ?: "—"}\n" + output +
         "$focal  ·  Zoom $zoom  ·  Sensor $array\n" + capture.readout(lens?.aeCompensationStep)
 }
