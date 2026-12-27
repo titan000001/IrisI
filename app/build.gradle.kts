@@ -11,7 +11,32 @@ android {
         applicationId = "dev.iris.one"
         targetSdk = 37
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.0.0"
+    }
+    signingConfigs {
+        val storePath = System.getenv("IRIS_KEYSTORE_PATH")
+        val storePass = System.getenv("IRIS_KEYSTORE_PASSWORD")
+        val alias = System.getenv("IRIS_KEY_ALIAS")
+        val keyPass = System.getenv("IRIS_KEY_PASSWORD")
+        if (!storePath.isNullOrBlank() && !storePass.isNullOrBlank() &&
+            !alias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+    buildTypes {
+        release {
+            isDebuggable = false
+            isMinifyEnabled = false
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
