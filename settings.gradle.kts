@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Iris1"
-include(":app", ":camera-core", ":render-core", ":ui-viewfinder")
+include(":app", ":camera-core", ":render-core", ":stab-core", ":ui-viewfinder")

@@ -3,9 +3,24 @@ package dev.iris.camera
 import android.view.Surface
 
 sealed interface CameraIntent {
+    data class SaveSettings(val value: AppSettings) : CameraIntent
     data object Start : CameraIntent
     data object Stop : CameraIntent
     data class SwitchLens(val lensKey: String) : CameraIntent
+    data class SetShowAllPhysicalLenses(val show: Boolean) : CameraIntent
+    data class SetTelemetryExpanded(val expanded: Boolean) : CameraIntent
+
+    sealed interface Preset : CameraIntent
+    data class SaveCurrentAsPreset(val name: String) : Preset
+    data class ApplyPreset(val id: String) : Preset
+    data class RenamePreset(val id: String, val newName: String) : Preset
+    data class DeletePreset(val id: String) : Preset
+
+    sealed interface Gallery : CameraIntent
+    data object RefreshLatestMedia : Gallery
+    data class DeleteMedia(val uri: android.net.Uri) : Gallery
+    data class ShareMedia(val uri: android.net.Uri) : Gallery
+    data class OpenMedia(val uri: android.net.Uri) : Gallery
     data class AttachPreview(val surface: Surface, val size: Dimensions, val token: Long) : CameraIntent
     data class DetachPreview(val token: Long) : CameraIntent
 
@@ -35,8 +50,11 @@ sealed interface CameraIntent {
     data class SetPipeline(val pipeline: VideoPipelineMode) : Video
     sealed interface Look : CameraIntent
     data class SelectLut(val lut: LutAsset?) : Look
+    data class RemoveLut(val lut: LutAsset) : Look
     data object PickLut : Look
+    data object PickLuts : Look
     data class ImportLut(val uri: android.net.Uri) : Look
+    data class ImportLuts(val uris: List<android.net.Uri>) : Look
     data class SetLutBakeIn(val bake: Boolean) : Look
     data class SetCrispness(val enabled: Boolean) : Look
     data class SetMode(val mode: CameraMode) : Video
@@ -134,7 +152,7 @@ data class CameraTelemetry(
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
 
 enum class CameraMode { PHOTO, VIDEO, TIMELAPSE, LIGHT_PAINT }
-enum class FrameGuide { NONE, GRID_3X3, RATIO_2_39, RATIO_16_9, RATIO_4_3, RATIO_1_1 }
+enum class FrameGuide { NONE, GRID_3X3, GRID_GOLDEN, CROSSHAIR, RATIO_2_39, RATIO_16_9, RATIO_4_3, RATIO_1_1 }
 enum class TimelapseProfile { LOG_10BIT, REC_709 }
 enum class LightPaintBlendMode { LIGHTEN, ADDITIVE }
 enum class CreativePhase { IDLE, LOCKING, ACTIVE, PAUSED, SAVING }
@@ -248,6 +266,7 @@ data class VideoStatus(
     val actual: EncoderTelemetry? = null,
     val logAccepted: Boolean? = null,
     val gpu: GpuTelemetry? = null,
+    val switchingTo: String? = null,
     val lastSavedPath: String? = null,
     val error: String? = null,
 )
@@ -309,7 +328,21 @@ data class CameraState(
     val histogram: HistogramData? = null,
     val deviceLevel: DeviceLevelState? = null,
     val creative: CreativeStatus = CreativeStatus(),
+    val showAllPhysicalLenses: Boolean = false,
+    val lensPills: List<LensPill> = emptyList(),
+    val presets: List<CameraPreset> = emptyList(),
+    val presetBusy: Boolean = false,
+    val presetError: String? = null,
+    val latestMedia: MediaLibraryItem? = null,
+    val galleryError: String? = null,
+    val telemetryExpanded: Boolean = false,
+    val uiRotationDegrees: Int = 0,
+    val batteryPercent: Int? = null,
+    val preferences: AppSettings = AppSettings(),
+    val settingsError: String? = null,
+    val countdownSec: Int? = null,
 ) {
+    val busy get() = capture.inFlight || capture.bursting || creative.busy || video.phase != RecordingPhase.IDLE
     val activeLut get() = looks.activeLut
     val lutBakeIn get() = looks.lutBakeIn
     val detents get() = activeLens?.detents ?: ManualDetents.EMPTY

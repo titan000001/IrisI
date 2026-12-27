@@ -31,12 +31,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 
 internal const val VERIFY = "CAM_VERIFY"
 
-class CameraSessionController(context: Context, private val renderer: RenderEngine? = null) : AutoCloseable {
+class CameraSessionController(
+    context: Context,
+    private val renderer: RenderEngine? = null,
+    gallery: MediaGallery? = null,
+) : AutoCloseable {
     private val captures = CaptureBridge(renderer)
     private val manager = context.getSystemService(CameraManager::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -50,13 +58,72 @@ class CameraSessionController(context: Context, private val renderer: RenderEngi
         creativeStream = CreativeRecorder(context.applicationContext, manager, captures)::stream,
         videoStream = VideoRecorder(context.applicationContext, manager, captures)::stream,
     )
-    val state: StateFlow<CameraState> = engine.state
+    private val media = gallery?.let { GalleryBridge(scope, engine.state, it) { msg -> Log.i(VERIFY, msg) } }
+    private val store = SettingsStore(context.applicationContext.filesDir)
+    private val preferences = MutableStateFlow(runCatching { store.load() }.onFailure {
+        Log.e(VERIFY, "Settings read failed", it)
+    }.getOrDefault(AppSettings()))
+    private val expanded = MutableStateFlow(preferences.value.expanded)
+    private val failure = MutableStateFlow<String?>(null)
+    private val saved = combine(preferences, failure) { settings, error -> settings to error }
+
+    init {
+        val value = preferences.value
+        val mic = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        captures.jpegQuality = value.jpegQuality
+        engine.preferences(if (mic) value else value.copy(mode = CameraMode.PHOTO), initial = true)
+        Log.i(VERIFY, "Settings loaded $value")
+    }
+
+    private fun save(value: AppSettings) {
+        try {
+            store.save(value)
+            val old = preferences.value
+            preferences.value = value
+            captures.jpegQuality = value.jpegQuality
+            if (old.expanded != value.expanded) expanded.value = value.expanded
+            engine.preferences(value)
+            failure.value = null
+            Log.i(VERIFY, "Settings saved $value")
+        } catch (e: Exception) {
+            failure.value = "Could not save settings"
+            Log.e(VERIFY, "Settings write failed", e)
+        }
+    }
+    private val pills = LensPillCache { Log.i(VERIFY, it) }
+    private val presets = PresetCoordinator(scope, engine.state,
+        PresetStore(context.applicationContext.filesDir, log = { Log.w(VERIFY, it) }),
+        { engine.rememberedVideo }, engine::applyPreset) { message ->
+        message.chunked(2500).forEach { Log.i(VERIFY, it) }
+    }
+    val state: StateFlow<CameraState> = combine(
+        engine.state, media?.state ?: MutableStateFlow(GalleryState()), expanded, saved, presets.state,
+    ) { camera, review, hud, snapshot, presets ->
+        val (settings, error) = snapshot
+        val all = settings.allLenses
+        camera.copy(preferences = settings, settingsError = error, latestMedia = review.item, galleryError = review.error, telemetryExpanded = hud,
+            showAllPhysicalLenses = all, lensPills = pills.get(camera, all),
+            presets = presets.presets, presetBusy = presets.busy,
+            presetError = presets.error)
+    }.stateIn(scope, SharingStarted.Eagerly, engine.state.value)
 
     fun accept(intent: CameraIntent) {
         when (intent) {
-            CameraIntent.Start -> engine.start()
+            CameraIntent.Start -> {
+                engine.start()
+                media?.accept(CameraIntent.RefreshLatestMedia)
+            }
             CameraIntent.Stop -> engine.stop()
             is CameraIntent.SwitchLens -> engine.select(intent.lensKey)
+            is CameraIntent.SetShowAllPhysicalLenses -> save(preferences.value.copy(allLenses = intent.show))
+            is CameraIntent.SaveSettings -> if (!engine.state.value.busy) save(intent.value)
+            is CameraIntent.SetTelemetryExpanded -> {
+                expanded.value = intent.expanded
+                Log.i(VERIFY, "HUD expanded=" + intent.expanded)
+            }
+            is CameraIntent.Preset -> presets.accept(intent)
+            is CameraIntent.Gallery -> media?.accept(intent)
             is CameraIntent.AttachPreview -> engine.attach(intent.surface, intent.size, intent.token)
             is CameraIntent.DetachPreview -> engine.detach(intent.token)
             is CameraIntent.Control -> engine.control(intent)
@@ -245,8 +312,10 @@ internal class ManualRequests(
 
 /** A callback can only publish to the stream which registered it. */
 internal class CaptureBridge(val renderer: RenderEngine? = null) {
+    @Volatile var preferredCapture = CaptureStatus()
     @Volatile var looks = LookSettings()
     @Volatile var monitoring = MonitoringSettings()
+    @Volatile var jpegQuality = 98
     lateinit var histogram: (HistogramData) -> Unit
     private var owner: StillSession? = null
     lateinit var publish: (CaptureStatus) -> Unit
@@ -316,6 +385,7 @@ internal class StillSession(
     private var burstBytes = 0L
     private var bracketBase: ManualControls? = null
     private var bracketReference: SeededExposure? = null
+    private var bracketRotation: Int? = null
     private var metering: BracketMetering? = null
     private var failures = 0
     private val awaiting = mutableSetOf<Frame>()
@@ -371,7 +441,17 @@ internal class StillSession(
             if (ImageFormat.RAW_SENSOR in stills) add(CaptureMode.RAW_BURST)
         }
         if (modes.isNotEmpty() && rotation.canDetectOrientation()) rotation.enable()
-        status = CaptureStatus(mode = modes.firstOrNull() ?: CaptureMode.RAW_DNG, availableModes = modes)
+        val preferred = captures.preferredCapture
+        val mode = preferred.mode.takeIf { it in modes } ?: modes.firstOrNull() ?: CaptureMode.RAW_DNG
+        val step = preferred.burstBracketEvStep.takeIf {
+            CaptureMode.RAW_BURST in modes && it in BurstOptions.evSteps && BurstCoordinator.supported(controls.value, lens)
+        } ?: 0f
+        status = CaptureStatus(mode = mode, availableModes = modes,
+            burstLimit = preferred.burstLimit.takeIf { it in BurstOptions.limits }, burstBracketEvStep = step)
+        if (preferred.mode != mode || step != preferred.burstBracketEvStep) {
+            Log.i(VERIFY, "Still route adapted key=${lens.key} mode=${preferred.mode}->$mode " +
+                "bracket=${preferred.burstBracketEvStep}->$step")
+        }
         captures.attach(this, status)
         Log.i(VERIFY, "Still session key=${lens.key} modes=$modes minFrameNs=$minFrameNs")
     }
@@ -419,6 +499,7 @@ internal class StillSession(
                 failures = 0
                 burstBytes = 0L
                 bracketReference = null
+                bracketRotation = null
                 update(status.copy(inFlight = true, bursting = burst, burstFrameCount = 0, error = null))
                 pump()
             }
@@ -536,6 +617,7 @@ internal class StillSession(
 
     private fun CaptureRequest.Builder.cleanJpeg(degrees: Int) {
         if (CaptureRequest.JPEG_ORIENTATION in keys) set(CaptureRequest.JPEG_ORIENTATION, degrees)
+        if (CaptureRequest.JPEG_QUALITY in keys) set(CaptureRequest.JPEG_QUALITY, captures.jpegQuality.coerceIn(85, 100).toByte())
         val edge = chars[CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES]
         if (CaptureRequest.EDGE_MODE in keys && edge?.contains(CaptureRequest.EDGE_MODE_OFF) == true) {
             set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
@@ -551,7 +633,10 @@ internal class StillSession(
     private fun submit(next: ManualControls, evOffset: Float? = null) {
         val jpeg = status.mode == CaptureMode.CLEAN_JPEG
         val output = stills.getValue(if (jpeg) ImageFormat.JPEG else ImageFormat.RAW_SENSOR)
-        val degrees = orientation()
+        // A bracket is merged as a set. Keep the base frame's orientation through the
+        // exposure sequence, even if the phone moves or crosses a quadrant boundary.
+        if (evOffset == 0f) bracketRotation = orientation()
+        val degrees = if (evOffset == null) orientation() else checkNotNull(bracketRotation)
         val builder = requests.builder(session.device, CameraDevice.TEMPLATE_STILL_CAPTURE, next).apply {
             addTarget(output.config.surface!!)
             addTarget(surface)

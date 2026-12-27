@@ -33,14 +33,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import dev.iris.camera.AudioCapabilities
 import dev.iris.camera.AudioSettings
 import dev.iris.camera.CameraIntent
@@ -58,7 +55,7 @@ import java.util.Locale
 private val PillShape = RoundedCornerShape(50)
 private val Panel = Color(0xFF202020)
 private val Red = Color(0xFFFF4848)
-private val Label = TextStyle(color = Color.White, fontSize = 12.sp,
+private val Label = ActionLabel.copy(fontSize = 12.sp,
     fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
 
 private fun Dimensions.label() = "${width}×$height"
@@ -80,7 +77,7 @@ internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, enabled: 
                 .selectable(active, enabled = enabled, role = Role.RadioButton) {
                     if (!active) send(CameraIntent.SetMode(choice))
                 }.sizeIn(minWidth = 60.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                BasicText(choice.name.replace('_', ' '), Modifier.background(if (active) Accent else Color.Transparent, PillShape)
+                BasicText(choice.name.replace('_', ' '), Modifier.oriented().background(if (active) Accent else Color.Transparent, PillShape)
                     .padding(horizontal = 9.dp, vertical = 7.dp),
                     style = Label.copy(color = if (active) Color.Black else Color.LightGray))
             }
@@ -96,13 +93,13 @@ internal fun Pill(
     Box(Modifier.semantics { contentDescription = title; stateDescription = listOfNotNull(value, badge).joinToString(" · ") }
         .clickable(enabled, role = Role.Button, onClick = open)
         .sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.background(Color.Black, PillShape)
+        Row(Modifier.oriented().background(Color.Black, PillShape)
             .border(1.dp, if (highlight) Accent else Color.DarkGray, PillShape)
             .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             BasicText(value, if (badge != null) Modifier.widthIn(max = 132.dp) else Modifier,
                 maxLines = if (badge == null) 2 else 1, overflow = TextOverflow.Ellipsis,
-                style = Label.copy(color = when {
+                style = Mono.copy(textAlign = TextAlign.Center, color = when {
                     highlight -> Accent
                     enabled -> Color.White
                     else -> Color.LightGray
@@ -130,7 +127,6 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
     }
     val rates = remember(combinations) { combinations.map { it.second }.distinct().sorted() }
     val profiles = remember(combinations) { combinations.map { it.first }.distinct() }
-    val bitrates = remember(option) { option.bitratePresets }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         val gate = if (option.openGate) "OPEN GATE\n" else ""
@@ -138,7 +134,9 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
             picker = Picker.SIZE
         }
         Pill(Picker.FPS.title, "${option.fps} fps", idle && rates.size > 1) { picker = Picker.FPS }
-        Pill(Picker.BITRATE.title, settings.bitrate.mbps(), idle && bitrates.size > 1) { picker = Picker.BITRATE }
+        Pill(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
+            picker = Picker.BITRATE
+        }
         val profile = when (option.profile) {
             ColorProfile.REC_709 -> "709"
             ColorProfile.HLG_10BIT -> "HLG"
@@ -166,8 +164,8 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
                     val note = if ((option.profile to rate) !in combinations) "Changes profile" else null
                     Choice("$rate fps", rate == option.fps, note) { choose(CameraIntent.SetFrameRate(rate)) }
                 }
-                Picker.BITRATE -> bitrates.forEach {
-                    Choice(it.mbps(), it == settings.bitrate) { choose(CameraIntent.SetVideoBitrate(it)) }
+                Picker.BITRATE -> BitratePicker(option, settings.bitrate) {
+                    choose(CameraIntent.SetVideoBitrate(it))
                 }
                 Picker.PROFILE -> profiles.forEach { profile ->
                     val note = if ((profile to option.fps) !in combinations) "Changes frame rate" else null
@@ -180,17 +178,8 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
 
 @Composable
 internal fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composable () -> Unit) {
-    Dialog(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().background(Color(0xFF111111), RoundedCornerShape(18.dp))
-            .padding(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                BasicText(title, Modifier.weight(1f).padding(start = 10.dp),
-                    style = Label.copy(fontSize = 17.sp, textAlign = TextAlign.Start))
-                BasicText("Close", Modifier.clickable(role = Role.Button, onClick = dismiss).padding(16.dp),
-                    style = Label.copy(color = Accent))
-            }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
-        }
+    CameraSheet(title, dismiss) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
     }
 }
 
@@ -218,7 +207,7 @@ internal fun Group(title: String, choices: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Boolean, send: (CameraIntent) -> Unit) {
+internal fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Boolean, send: (CameraIntent) -> Unit) {
     var expanded by remember(caps, audio, idle) { mutableStateOf(false) }
     val rates = caps.ratesFor(audio.deviceId)
     val canEdit = caps.sources.size > 1 || caps.inputs.isNotEmpty() || rates.size > 1 || caps.bitrates.size > 1
@@ -256,36 +245,36 @@ private fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Boole
 }
 
 @Composable
-internal fun RecordBar(caps: VideoCapabilities, status: VideoStatus, ready: Boolean, send: (CameraIntent) -> Unit) {
+internal fun VideoShutter(status: VideoStatus, ready: Boolean, send: (CameraIntent) -> Unit) {
     val recording = status.phase == RecordingPhase.RECORDING
     val idle = status.phase == RecordingPhase.IDLE
     val settings = status.settings
     val admitted = settings != null && (settings.option.profile != ColorProfile.LOG || status.logAccepted == true)
     val enabled = recording || (idle && ready && admitted)
+    Box(Modifier.size(72.dp).clip(CircleShape)
+        .border(3.dp, if (enabled) Color.White else Color.Gray, CircleShape)
+        .semantics { contentDescription = when (status.phase) {
+            RecordingPhase.RECORDING -> "Stop recording"
+            RecordingPhase.STOPPING -> "Saving recording"
+            RecordingPhase.IDLE -> "Start recording"
+        } }
+        .clickable(enabled, role = Role.Button) {
+            send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
+        }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(if (idle) 56.dp else 26.dp)
+            .background(if (enabled) Red else Color.DarkGray, if (idle) CircleShape else RoundedCornerShape(5.dp)))
+    }
+}
+
+@Composable
+internal fun RecordingClock(status: VideoStatus) {
+    val recording = status.phase == RecordingPhase.RECORDING
     val seconds = status.elapsedMs / 1000
     val clock = if (seconds >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
         else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            if (settings != null && caps.audio.sources.isNotEmpty()) AudioPill(caps.audio, settings.audio, idle, send)
-        }
-        Box(Modifier.size(72.dp).clip(CircleShape)
-            .border(3.dp, if (enabled) Color.White else Color.Gray, CircleShape)
-            .semantics { contentDescription = when (status.phase) {
-                RecordingPhase.RECORDING -> "Stop recording"
-                RecordingPhase.STOPPING -> "Saving recording"
-                RecordingPhase.IDLE -> "Start recording"
-            } }
-            .clickable(enabled, role = Role.Button) {
-                send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
-            }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(if (idle) 56.dp else 26.dp)
-                .background(if (enabled) Red else Color.DarkGray, if (idle) CircleShape else RoundedCornerShape(5.dp)))
-        }
-        BasicText(if (status.phase == RecordingPhase.STOPPING) "Saving…" else clock, Modifier.weight(1f),
-            style = Label.copy(color = if (recording) Red else Color.White,
-                fontSize = 15.sp, fontFamily = FontFamily.Monospace))
-    }
+    BasicText(if (status.phase == RecordingPhase.STOPPING) "Saving…" else clock, Modifier.oriented(),
+        style = Mono.copy(color = if (recording) Red else Color.White,
+            fontSize = 15.sp, textAlign = TextAlign.Center))
 }
 
 internal fun VideoPipelineMode.label(main10: Boolean) = when (this) {

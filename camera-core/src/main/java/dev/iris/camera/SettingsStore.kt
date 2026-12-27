@@ -1,0 +1,88 @@
+package dev.iris.camera
+
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonParseException
+import com.google.gson.Strictness
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+
+enum class VolumeKeyMode(val label: String) {
+    SYSTEM("System"),
+    SHUTTER("Shutter"),
+    EV("Exposure"),
+    FOCUS("AF Lock"),
+}
+
+data class AppSettings(
+    val mode: CameraMode = CameraMode.PHOTO,
+    val still: CaptureMode = CaptureMode.RAW_DNG,
+    val pipeline: VideoPipelineMode = VideoPipelineMode.CLEAN_GPU,
+    val profile: ColorProfile = ColorProfile.REC_709,
+    val bitrate: Int = 50_000_000,
+    val haptics: Boolean = true,
+    val volumeShutter: Boolean = false,
+    val keepAwake: Boolean = true,
+    val allLenses: Boolean = false,
+    val zebra: Int = 95,
+    val guide: FrameGuide = FrameGuide.NONE,
+    val expanded: Boolean = false,
+    val bake: Boolean = false,
+    val mic: MicSource = MicSource.CAMCORDER,
+    val rate: Int = 48_000,
+    val audioBitrate: Int = 192_000,
+    val selfTimerSec: Int = 0,
+    val jpegQuality: Int = 98,
+    val volumeKeyMode: VolumeKeyMode? = null,
+) {
+    val effectiveVolumeKeyMode: VolumeKeyMode
+        get() = volumeKeyMode ?: if (volumeShutter) VolumeKeyMode.SHUTTER else VolumeKeyMode.SYSTEM
+
+    internal fun valid() = mode in listOf(CameraMode.PHOTO, CameraMode.VIDEO) && still in CaptureMode.entries &&
+        pipeline in VideoPipelineMode.entries && profile in ColorProfile.entries && bitrate > 0 &&
+        zebra in 70..100 && guide in FrameGuide.entries && mic in MicSource.entries &&
+        rate in listOf(44_100, 48_000) && audioBitrate in 128_000..320_000 &&
+        selfTimerSec in listOf(0, 2, 5, 10) && jpegQuality in 85..100
+
+    internal fun videoFor(caps: VideoCapabilities): VideoSettings? {
+        val available = caps.options.filter { it.pipeline == pipeline }.ifEmpty { caps.options }
+        val matching = available.filter { it.profile == profile }.ifEmpty { available }
+        val base = caps.copy(options = matching).resolve(null) ?: return null
+        return caps.resolve(base.copy(bitrate = bitrate, audio = AudioSettings(mic, null, rate, audioBitrate)))
+    }
+}
+
+/** Sync the complete JSON before renaming it on the same volume. A failed write leaves the old file intact. */
+internal class SettingsStore(private val directory: File, private val replace: (File, File) -> Unit = { src, dst ->
+    Files.move(src.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+}) {
+    private val file = File(directory, "settings.json")
+    private val json = GsonBuilder().setStrictness(Strictness.STRICT).create()
+
+    fun load(): AppSettings = synchronized(lock) {
+        if (!file.exists()) return AppSettings()
+        val text = file.readText()
+        val parsed = try { json.fromJson(text, AppSettings::class.java) } catch (_: JsonParseException) { null }
+        if (parsed != null && parsed.valid()) return parsed
+        Files.move(file.toPath(), File(directory, "settings-${UUID.randomUUID()}.broken").toPath())
+        AppSettings().also(::save)
+    }
+
+    fun save(settings: AppSettings) = synchronized(lock) {
+        require(settings.valid())
+        val temp = File.createTempFile("settings", ".tmp", directory)
+        try {
+            FileOutputStream(temp).use {
+                it.write(json.toJson(settings).toByteArray())
+                it.fd.sync()
+            }
+            replace(temp, file)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private companion object { val lock = Any() }
+}

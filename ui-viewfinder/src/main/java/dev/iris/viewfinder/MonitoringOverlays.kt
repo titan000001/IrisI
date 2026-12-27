@@ -42,10 +42,13 @@ import dev.iris.camera.DeviceLevelState
 import dev.iris.camera.FrameGuide
 import dev.iris.camera.HistogramData
 import dev.iris.camera.MonitoringSettings
+import kotlin.math.abs
 
 private val FrameGuide.label get() = when (this) {
     FrameGuide.NONE -> "Off"
     FrameGuide.GRID_3X3 -> "3×3"
+    FrameGuide.GRID_GOLDEN -> "Golden"
+    FrameGuide.CROSSHAIR -> "Cross"
     FrameGuide.RATIO_2_39 -> "2.39:1"
     FrameGuide.RATIO_16_9 -> "16:9"
     FrameGuide.RATIO_4_3 -> "4:3"
@@ -59,7 +62,7 @@ private fun RowScope.Tool(title: String, active: Boolean, label: String = title,
         stateDescription = if (!active) "Off" else if (label == title) "On" else label
     }.clickable(role = Role.Button, onClick = action).sizeIn(minHeight = 48.dp),
         contentAlignment = Alignment.Center) {
-        BasicText(label, Modifier.background(if (active) Accent.copy(alpha = .16f) else Color.Black,
+        BasicText(label, Modifier.oriented().background(if (active) Accent.copy(alpha = .16f) else Color.Black,
             RoundedCornerShape(7.dp)).padding(horizontal = 4.dp, vertical = 6.dp),
             style = TextStyle(if (active) Accent else Color.LightGray, fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center))
@@ -105,7 +108,7 @@ internal fun MonitoringToolbar(
 /** The largest centered composition inside the actual displayed image. */
 internal fun FrameGuide.bounds(width: Float, height: Float): Rect? {
     val ratio = when (this) {
-        FrameGuide.NONE, FrameGuide.GRID_3X3 -> return null
+        FrameGuide.NONE, FrameGuide.GRID_3X3, FrameGuide.GRID_GOLDEN, FrameGuide.CROSSHAIR -> return null
         FrameGuide.RATIO_2_39 -> 2.39f
         FrameGuide.RATIO_16_9 -> 16f / 9
         FrameGuide.RATIO_4_3 -> 4f / 3
@@ -127,6 +130,20 @@ private fun DrawScope.frameGuide(guide: FrameGuide) {
             drawLine(ink, Offset(x, 0f), Offset(x, size.height), stroke)
             drawLine(ink, Offset(0f, y), Offset(size.width, y), stroke)
         }
+    } else if (guide == FrameGuide.GRID_GOLDEN) {
+        for (f in listOf(0.382f, 0.618f)) {
+            val x = size.width * f
+            val y = size.height * f
+            drawLine(ink, Offset(x, 0f), Offset(x, size.height), stroke)
+            drawLine(ink, Offset(0f, y), Offset(size.width, y), stroke)
+        }
+    } else if (guide == FrameGuide.CROSSHAIR) {
+        val arm = size.minDimension * 0.045f
+        val gap = 6.dp.toPx()
+        drawLine(ink, Offset(center.x - arm, center.y), Offset(center.x - gap, center.y), stroke * 1.4f)
+        drawLine(ink, Offset(center.x + gap, center.y), Offset(center.x + arm, center.y), stroke * 1.4f)
+        drawLine(ink, Offset(center.x, center.y - arm), Offset(center.x, center.y - gap), stroke * 1.4f)
+        drawLine(ink, Offset(center.x, center.y + gap), Offset(center.x, center.y + arm), stroke * 1.4f)
     }
     guide.bounds(size.width, size.height)?.let { box ->
         val mask = Color.Black.copy(alpha = .47f)
@@ -156,11 +173,16 @@ private fun DrawScope.leveler(level: DeviceLevelState) {
     }
 }
 
+internal fun DeviceLevelState.relativeTo(rotation: Int): DeviceLevelState {
+    val roll = (rollDegrees + rotation + 540f) % 360f - 180f
+    return copy(rollDegrees = roll, isLevel = abs(roll) <= 1f && abs(pitchDegrees) <= 1f)
+}
+
 @Composable
-internal fun MonitoringOverlays(settings: MonitoringSettings, level: DeviceLevelState?, modifier: Modifier) {
+internal fun MonitoringOverlays(settings: MonitoringSettings, level: DeviceLevelState?, rotation: Int, modifier: Modifier) {
     Canvas(modifier) {
         frameGuide(settings.frameGuide)
-        if (settings.showLeveler && level != null) leveler(level)
+        if (settings.showLeveler && level != null) rotate(rotation.toFloat()) { leveler(level.relativeTo(rotation)) }
     }
 }
 

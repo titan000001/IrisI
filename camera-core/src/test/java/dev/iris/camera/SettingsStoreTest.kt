@@ -1,0 +1,56 @@
+package dev.iris.camera
+
+import java.io.File
+import java.io.IOException
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class SettingsStoreTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val value = AppSettings(CameraMode.VIDEO, CaptureMode.RAW_BURST, VideoPipelineMode.RAW_ISP,
+        ColorProfile.LOG, 75_000_000, false, true, false, true, 72, FrameGuide.GRID_3X3, true, true,
+        MicSource.MIC, 44_100, 256_000)
+
+    @Test fun fullSnapshotSurvivesRestartAndFailedReplace() {
+        SettingsStore(folder.root).save(value)
+        val broken = SettingsStore(folder.root) { _, _ -> throw IOException("disk full") }
+        assertThrows(IOException::class.java) { broken.save(AppSettings()) }
+        assertEquals(value, SettingsStore(folder.root).load())
+        assertEquals(listOf("settings.json"), folder.root.list()?.toList())
+    }
+    @Test fun corruptOrInvalidDocumentsAreQuarantined() {
+        val file = File(folder.root, "settings.json")
+        for (bad in listOf("{", "null", """{"mode":"unknown"}""", """{"zebra":101}""")) {
+            file.writeText(bad)
+            assertEquals(AppSettings(), SettingsStore(folder.root).load())
+            assertTrue(folder.root.listFiles()!!.any { it.extension == "broken" && it.readText() == bad })
+        }
+    }
+    @Test fun defaultsRespectLensAndAudioLimits() {
+        val size = Dimensions(320, 240)
+        val option = VideoOption(size, false, 30, ColorProfile.LOG, "codec", "hevc", 1..50_000_000,
+            LensRoute.DirectOpen("lens", listOf(size), 90))
+        val caps = VideoCapabilities(listOf(option), audio = AudioCapabilities(sources = listOf(MicSource.MIC),
+            sampleRates = listOf(48_000), bitrates = listOf(256_000)))
+        val resolved = requireNotNull(value.videoFor(caps))
+        assertEquals(option, resolved.option)
+        assertEquals(50_000_000, resolved.bitrate)
+        assertEquals(AudioSettings(MicSource.MIC, null, 48_000, 256_000), resolved.audio)
+        assertNull(value.videoFor(VideoCapabilities()))
+    }
+    @Test fun newEyeCamSettingsRoundTripAndLegacyDefaultsRemainSafe() {
+        val updated = value.copy(selfTimerSec = 5, jpegQuality = 95, volumeKeyMode = VolumeKeyMode.EV,
+            guide = FrameGuide.GRID_GOLDEN)
+        SettingsStore(folder.root).save(updated)
+        val loaded = SettingsStore(folder.root).load()
+        assertEquals(updated, loaded)
+        assertEquals(VolumeKeyMode.EV, loaded.effectiveVolumeKeyMode)
+
+        File(folder.root, "settings.json").writeText("""{"mode":"PHOTO","volumeShutter":true,"bitrate":50000000,"zebra":95,"rate":48000,"audioBitrate":192000}""")
+        val legacy = SettingsStore(folder.root).load()
+        assertEquals(VolumeKeyMode.SHUTTER, legacy.effectiveVolumeKeyMode)
+        assertEquals(0, legacy.selfTimerSec)
+    }
+}

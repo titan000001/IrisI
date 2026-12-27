@@ -27,15 +27,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraMode
-import dev.iris.camera.CameraPhase
 import dev.iris.camera.CameraState
 import dev.iris.camera.ColorProfile
 import dev.iris.camera.CreativePhase
@@ -55,7 +52,7 @@ internal fun LensCapabilities.supportsMode(mode: CameraMode, gpu: Boolean) = whe
     CameraMode.LIGHT_PAINT -> gpu && lightPaintSizes.isNotEmpty()
 }
 
-private val Text = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+private val Text = Mono.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
 private enum class Setting(val label: String) {
     INTERVAL("Interval"), FPS("Output fps"), PROFILE("Timelapse profile"), BITRATE("Timelapse bitrate")
 }
@@ -72,7 +69,7 @@ internal fun String.toBitrate(range: IntRange): Int? {
 }
 
 @Composable
-private fun BitratePicker(option: VideoOption, current: Int, choose: (Int) -> Unit) {
+internal fun BitratePicker(option: VideoOption, current: Int, choose: (Int) -> Unit) {
     val range = option.bitrateRange
     var value by remember(current) { mutableStateOf(current.mbps().substringBefore(' ')) }
     val parsed = value.toBitrate(range)
@@ -139,9 +136,15 @@ private fun Action(label: String, description: String, enabled: Boolean, primary
     val ink = if (!enabled) Color.Gray else if (primary) Color.Black else Color.White
     Box(Modifier.semantics { contentDescription = description }.clickable(enabled, role = Role.Button, onClick = onClick)
         .sizeIn(minWidth = 74.dp, minHeight = 52.dp), contentAlignment = Alignment.Center) {
-        BasicText(label, Modifier.background(fill, shape).padding(horizontal = 18.dp, vertical = 11.dp),
+        BasicText(label, Modifier.oriented().background(fill, shape).padding(horizontal = 18.dp, vertical = 11.dp),
             style = Text.copy(color = ink, fontWeight = FontWeight.SemiBold))
     }
+}
+
+@Composable
+internal fun StartCreative(mode: CameraMode, ready: Boolean, send: (CameraIntent) -> Unit) {
+    if (mode == CameraMode.TIMELAPSE) Action("Start", "Start timelapse", ready, true) { send(CameraIntent.StartTimelapse) }
+    else Action("Start", "Start light painting", ready, true) { send(CameraIntent.StartLightPaint) }
 }
 
 @Composable
@@ -149,7 +152,6 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
     val lens = state.activeLens ?: return
     val settings = state.creative
     val phase = settings.phase
-    val ready = state.phase == CameraPhase.STREAMING && state.message == null
     val timelapse = state.mode == CameraMode.TIMELAPSE
     if (timelapse) TimelapseSettings(lens.timelapseOptions, settings, send)
     else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -169,31 +171,24 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
         else -> null
     }
     BasicText(listOfNotNull(status, "${settings.frames} frames", clock).joinToString("  ·  "),
-        Modifier.padding(vertical = 6.dp), style = Text.copy(color = if (settings.busy) Accent else Color.LightGray,
-            fontFamily = FontFamily.Monospace))
+        Modifier.padding(vertical = 6.dp), style = Text.copy(color = if (settings.busy) Accent else Color.LightGray))
+    if (!settings.busy) return
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val active = phase == CreativePhase.ACTIVE
         val paused = phase == CreativePhase.PAUSED
         if (timelapse) {
-            if (settings.busy) Action("Stop", "Stop timelapse", active && settings.frames > 0, true) {
+            Action("Stop", "Stop timelapse", active && settings.frames > 0, true) {
                 send(CameraIntent.StopTimelapse)
-            } else Action("Start", "Start timelapse", ready, true) { send(CameraIntent.StartTimelapse) }
+            }
         } else {
             if (active) Action("Pause", "Pause light painting", settings.frames > 0, false) {
                 send(CameraIntent.PauseLightPaint)
-            } else {
-                val label = if (paused) "Resume" else "Start"
-                Action(label, "$label light painting", paused || (!settings.busy && ready), !paused) {
-                    send(CameraIntent.StartLightPaint)
-                }
+            } else Action("Resume", "Resume light painting", paused, false) { send(CameraIntent.StartLightPaint) }
+            Action("Save", "Save light painting", (active || paused) && settings.frames > 0, true) {
+                send(CameraIntent.StopAndSaveLightPaint)
             }
-            if (settings.busy) {
-                Action("Save", "Save light painting", (active || paused) && settings.frames > 0, true) {
-                    send(CameraIntent.StopAndSaveLightPaint)
-                }
-                Action("Reset", "Reset light painting", active || paused, false) { send(CameraIntent.ResetLightPaint) }
-            }
+            Action("Reset", "Reset light painting", active || paused, false) { send(CameraIntent.ResetLightPaint) }
         }
     }
 }

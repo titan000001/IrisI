@@ -33,7 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +50,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,32 +66,48 @@ import dev.iris.camera.CaptureStatus
 import dev.iris.camera.Dimensions
 import dev.iris.camera.Facing
 import dev.iris.camera.LensCapabilities
+import dev.iris.camera.MediaPreviewLoader
 import dev.iris.camera.MeteringPoint
 import dev.iris.camera.PreviewSpec
-import dev.iris.camera.RecordingPhase
 import java.util.concurrent.atomic.AtomicLong
 
 @Composable
-fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
+fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader? = null) {
+    androidx.compose.runtime.CompositionLocalProvider(DialFeedback provides state.preferences.haptics) {
+        ControlOrientation(state.uiRotationDegrees) { CameraLayout(state, onIntent, mediaLoader) }
+    }
+}
+
+@Composable
+private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?) {
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
         val landscape = maxWidth > maxHeight && maxWidth >= 540.dp
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
         val video = state.mode == CameraMode.VIDEO
-        val status = if (state.mode.creative) listOfNotNull(state.creative.error, state.message,
-            state.creative.lastSavedPath?.takeIf { !state.creative.busy && state.creative.error == null }
-                ?.let { "Saved $it" }).joinToString("\n")
-        else if (video) listOfNotNull(state.lookError, state.video.error, state.message, state.video.readout(),
-            state.telemetry?.readout(lens, compact = true)).joinToString("\n")
-        else listOfNotNull(state.lookError, state.capture.error, state.telemetry?.readout(lens), state.message,
-            state.capture.savedReadout()).joinToString("\n")
+        val issue = when (state.mode) {
+            CameraMode.PHOTO -> state.capture.error
+            CameraMode.VIDEO -> state.video.error
+            else -> state.creative.error
+        }
+        val errors = listOfNotNull(state.message, issue, state.lookError, state.presetError, state.galleryError, state.settingsError)
+        val status = buildList {
+            addAll(errors)
+            if (state.telemetryExpanded) {
+                state.telemetry?.readout(lens)?.let { add(it) }
+                if (video) state.video.readout()?.let { add(it) }
+                if (state.mode.creative) state.creative.lastSavedPath?.let { add("Saved ${it.substringAfterLast('/')}") }
+                if (state.mode == CameraMode.PHOTO) state.capture.savedReadout()?.let { add(it) }
+            }
+        }.joinToString("\n")
         Box(Modifier.fillMaxSize().padding(end = panel), contentAlignment = Alignment.Center) {
             state.preview?.let { Preview(it, state, onIntent) }
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
             if (lens != null) {
+                StatusBar(state, onIntent)
                 MonitoringToolbar(state.monitoring, state.gpuAvailable, state.deviceLevel != null, onIntent)
-                if (state.gpuAvailable && !state.mode.creative) LookPills(state, onIntent)
+                if ((video || state.gpuAvailable) && !state.mode.creative) LookPills(state, onIntent)
             }
             if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -103,8 +120,17 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
                             .verticalScroll(rememberScrollState())
                             .background(Color(0xB8000000), RoundedCornerShape(8.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
-                        style = TextStyle(color = Color.White, fontSize = 12.sp,
-                            lineHeight = 16.sp, fontFamily = FontFamily.Monospace)
+                        style = Mono.copy(color = if (errors.isEmpty()) Color.White else Alert)
+                    )
+                }
+                val countdown = state.countdownSec
+                if (countdown != null && countdown > 0) {
+                    BasicText(
+                        countdown.toString(),
+                        Modifier.align(Alignment.Center)
+                            .background(Color(0xA6000000), CircleShape)
+                            .padding(horizontal = 28.dp, vertical = 14.dp),
+                        style = TextStyle(color = Accent, fontSize = 56.sp, fontWeight = FontWeight.Bold),
                     )
                 }
                 val exposure = state.longExposureProgress
@@ -112,33 +138,26 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit) {
                     BasicText(exposure.targetDurationNs.exposingLabel(),
                         Modifier.align(Alignment.BottomCenter).background(Color.Black, RoundedCornerShape(50))
                             .padding(horizontal = 14.dp, vertical = 7.dp),
-                        style = TextStyle(color = Accent, fontSize = 14.sp, fontFamily = FontFamily.Monospace))
+                        style = Mono.copy(color = Accent, fontSize = 14.sp))
                 }
             }
             if (video) AudioMeter(state.video.levels)
-            val lenses = remember(state.map, state.mode, state.gpuAvailable) {
-                state.map.lenses.filter { it.supportsMode(state.mode, state.gpuAvailable) }
-            }
-            LensSelector(lenses, state.selectedKey, Modifier,
-                enabled = !state.creative.busy && !state.capture.inFlight && !state.capture.bursting &&
-                    state.video.phase == RecordingPhase.IDLE) {
-                onIntent(CameraIntent.SwitchLens(it))
-            }
-            if (!landscape) Controls(state, onIntent)
+            LensSelector(state, onIntent)
+            if (!landscape) Controls(state, onIntent, mediaLoader)
         }
         if (landscape) {
             Column(Modifier.width(panel).align(Alignment.CenterEnd)) {
-                Controls(state, onIntent)
+                Controls(state, onIntent, mediaLoader)
             }
         }
     }
 }
 
 @Composable
-private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit) {
+private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?) {
     val lens = state.activeLens ?: return
     val streaming = state.phase == CameraPhase.STREAMING
-    val video = state.mode == CameraMode.VIDEO
+    val captures = supportedCaptureModes(lens, state.capture)
     Column(Modifier.fillMaxWidth().background(Color.Black).pointerInput(Unit) { detectTapGestures { } },
         horizontalAlignment = Alignment.CenterHorizontally) {
         // Keep Stop and the clock in reach with an expanded dial on a short landscape display.
@@ -147,16 +166,24 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit) {
             if (streaming && !state.mode.creative) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
             val modes = CameraMode.entries.filter { it == state.mode || lens.supportsMode(it, state.gpuAvailable) }
             if (modes.size > 1) {
-                ModeSwitcher(state.mode, modes, !state.creative.busy && !state.capture.inFlight && !state.capture.bursting &&
-                    state.video.phase == RecordingPhase.IDLE, onIntent)
+                ModeSwitcher(state.mode, modes, !state.busy && !state.presetBusy, onIntent)
             }
             if (streaming && state.mode == CameraMode.PHOTO) {
                 val supportsAeb = if (state.controls.manualExposure) lens.supportsManualExposure else lens.supportsEv
-                CaptureBar(lens, state.capture, supportsAeb, onIntent)
+                CaptureOptions(captures, state.capture, supportsAeb, onIntent)
             }
         }
         if (state.mode.creative) CreativeControls(state, onIntent)
-        if (video) RecordBar(lens.video, state.video, streaming && state.message == null, onIntent)
+        if (!state.mode.creative || !state.creative.busy) {
+            ShutterRow(state, onIntent, mediaLoader) {
+                val ready = streaming && state.message == null && !state.presetBusy
+                when (state.mode) {
+                    CameraMode.PHOTO -> if (captures.isNotEmpty()) PhotoShutter(state.capture, captures, ready, onIntent)
+                    CameraMode.VIDEO -> VideoShutter(state.video, ready, onIntent)
+                    else -> StartCreative(state.mode, ready, onIntent)
+                }
+            }
+        }
     }
 }
 
@@ -172,36 +199,19 @@ private val CaptureMode.label: String get() = when (this) {
     CaptureMode.RAW_BURST -> "BURST"
 }
 
-@Composable
-private fun CaptureBar(lens: LensCapabilities, status: CaptureStatus, supportsAeb: Boolean, send: (CameraIntent) -> Unit) {
-    val modes = CaptureMode.entries.filter { mode ->
+private fun supportedCaptureModes(lens: LensCapabilities, status: CaptureStatus) =
+    CaptureMode.entries.filter { mode ->
         mode in status.availableModes && when (mode) {
             CaptureMode.RAW_DNG, CaptureMode.RAW_BURST -> lens.rawSensorSupported
             CaptureMode.CLEAN_JPEG -> lens.jpegSupported
         }
     }
+
+@Composable
+private fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supportsAeb: Boolean, send: (CameraIntent) -> Unit) {
     if (modes.isEmpty()) return
     val busy = status.bursting || status.inFlight
     val burstMode = status.mode == CaptureMode.RAW_BURST
-    val caption = when {
-        status.bursting -> "${status.burstFrameCount} saved\nTap to stop"
-        burstMode && status.inFlight -> "${status.burstFrameCount} saved\nFinishing…"
-        status.inFlight -> "Capturing…"
-        burstMode && status.burstFrameCount > 0 -> "${status.burstFrameCount} saved"
-        burstMode -> "Tap to start"
-        else -> ""
-    }
-    val action = when {
-        status.bursting -> CameraIntent.StopBurst
-        burstMode -> CameraIntent.StartBurst
-        else -> CameraIntent.CaptureStill
-    }
-    val description = when {
-        status.bursting -> "Stop RAW burst"
-        burstMode -> "Start RAW burst"
-        else -> "Capture ${status.mode.label}"
-    }
-    val enabled = status.bursting || (!busy && status.mode in modes)
     val style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     Column(Modifier.fillMaxWidth().background(Color.Black).pointerInput(Unit) { detectTapGestures { } },
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -211,7 +221,7 @@ private fun CaptureBar(lens: LensCapabilities, status: CaptureStatus, supportsAe
                 Box(Modifier.selectable(selected, enabled = !busy, role = Role.RadioButton) {
                     send(CameraIntent.SetCaptureMode(mode))
                 }.sizeIn(minWidth = 64.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                    BasicText(mode.label, style = style.copy(color = if (selected) Accent else Color.LightGray))
+                    BasicText(mode.label, Modifier.oriented(), style = style.copy(color = if (selected) Accent else Color.LightGray))
                 }
             }
         }
@@ -230,23 +240,71 @@ private fun CaptureBar(lens: LensCapabilities, status: CaptureStatus, supportsAe
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f))
-            Box(Modifier.size(72.dp).clip(CircleShape).background(Color.Black)
-                .semantics { contentDescription = description }
-                .clickable(enabled = enabled, role = Role.Button) { send(action) },
-                contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val ring = if (busy) Accent else Color.White
-                    drawCircle(ring, center.x - 2.dp.toPx(), style = Stroke(3.dp.toPx()))
-                    if (!status.bursting) drawCircle(ring, center.x - 8.dp.toPx(), style = Stroke(1.dp.toPx()))
-                }
-                if (status.bursting) Box(Modifier.size(24.dp).background(Accent, RoundedCornerShape(4.dp)))
+    }
+}
+
+@Composable
+private fun PhotoShutter(status: CaptureStatus, modes: List<CaptureMode>, ready: Boolean, send: (CameraIntent) -> Unit) {
+    val busy = status.bursting || status.inFlight
+    val burstMode = status.mode == CaptureMode.RAW_BURST
+    val action = when {
+        status.bursting -> CameraIntent.StopBurst
+        burstMode -> CameraIntent.StartBurst
+        else -> CameraIntent.CaptureStill
+    }
+    val description = when {
+        status.bursting -> "Stop RAW burst"
+        burstMode -> "Start RAW burst"
+        else -> "Capture ${status.mode.label}"
+    }
+    val enabled = status.bursting || (ready && !busy && status.mode in modes)
+    Box(Modifier.size(72.dp).clip(CircleShape).background(Color.Black)
+        .semantics { contentDescription = description }
+        .clickable(enabled = enabled, role = Role.Button) { send(action) },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val ring = if (busy) Accent else Color.White
+            drawCircle(ring, center.x - 2.dp.toPx(), style = Stroke(3.dp.toPx()))
+            if (!status.bursting) drawCircle(ring, center.x - 8.dp.toPx(), style = Stroke(1.dp.toPx()))
+        }
+        if (status.bursting) Box(Modifier.size(24.dp).background(Accent, RoundedCornerShape(4.dp)))
+    }
+}
+
+@Composable
+private fun ShutterRow(
+    state: CameraState, send: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?, shutter: @Composable () -> Unit,
+) {
+    val still = state.capture
+    val busy = state.busy
+    var presetsOpen by remember(state.mode, busy) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).sizeIn(minHeight = 72.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            val item = state.latestMedia
+            if (!busy && item != null && mediaLoader != null) ReviewButton(item, mediaLoader, state.galleryError, send)
+            else if (still.bursting || (still.inFlight && still.mode == CaptureMode.RAW_BURST)) {
+                BasicText("${still.burstFrameCount} saved", Modifier.oriented(), style = Mono.copy(color = Accent))
             }
-            BasicText(caption, Modifier.weight(1f).padding(horizontal = 4.dp),
-                style = style.copy(color = if (busy) Accent else Color.White, textAlign = TextAlign.Center))
+        }
+        shutter()
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            when {
+                busy && state.mode == CameraMode.VIDEO -> RecordingClock(state.video)
+                busy -> {
+                    val caption = when {
+                        still.bursting -> "Tap to stop"
+                        still.mode == CaptureMode.RAW_BURST -> "Finishing…"
+                        else -> "Capturing…"
+                    }
+                    BasicText(caption, Modifier.oriented(), style = Mono.copy(color = Accent, textAlign = TextAlign.Center))
+                }
+                else -> Pill("PRESET", "PRESET", !state.presetBusy && state.phase == CameraPhase.STREAMING) {
+                    presetsOpen = true
+                }
+            }
         }
     }
+    if (presetsOpen) PresetSheet(state, send) { presetsOpen = false }
 }
 
 private fun <T> List<T>.nextAfter(value: T) = this[(indexOf(value) + 1) % size]
@@ -257,76 +315,22 @@ private fun BurstPill(label: String, active: Boolean, enabled: Boolean, onClick:
     val color = if (active) Accent else Color.LightGray
     Box(Modifier.clip(shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .sizeIn(minWidth = 96.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        BasicText(label, Modifier.background(Color.Black, shape).border(1.dp, color, shape)
+        BasicText(label, Modifier.oriented().background(Color.Black, shape).border(1.dp, color, shape)
             .padding(horizontal = 16.dp, vertical = 7.dp),
-            style = TextStyle(color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium))
+            style = Mono.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium))
     }
 }
 
-private fun CameraTelemetry.readout(lens: LensCapabilities?, compact: Boolean = false): String {
+private fun CameraTelemetry.readout(lens: LensCapabilities?): String {
     val focal = focalLengthMm?.let { "${it.short()} mm" } ?: "—"
     val zoom = zoomRatio?.let { "${it.short()}×" } ?: "—"
     val array = activeArray?.let { "${it.width}×${it.height}" } ?: "—"
     val output = outputPhysicalId?.takeIf { it != activePhysicalId }?.let { "Output $it  ·  " }.orEmpty()
-    if (compact) return "Camera $openedId  ·  Physical ${activePhysicalId ?: "—"}  ·  $focal\n" +
-        output + capture.readout(lens?.aeCompensationStep, compact = true)
     return "Camera $openedId  ·  Physical ${activePhysicalId ?: "—"}\n" + output +
         "$focal  ·  Zoom $zoom  ·  Sensor $array\n" + capture.readout(lens?.aeCompensationStep)
 }
 
 private fun Float.short() = toString().removeSuffix(".0")
-
-private fun LensCapabilities.label(): String {
-    val focal = focalLengthsMm.joinToString("/") { it.short() }
-    val side = when (facing) {
-        Facing.BACK -> if (focal.isBlank()) "Rear" else ""
-        Facing.FRONT -> "Front"
-        Facing.EXTERNAL -> "External"
-        Facing.UNKNOWN -> "Camera"
-    }
-    return if (focal.isBlank()) side else "$side $focal mm".trim()
-}
-
-@Composable
-private fun LensSelector(
-    lenses: List<LensCapabilities>,
-    selectedKey: String?,
-    modifier: Modifier,
-    enabled: Boolean,
-    choose: (String) -> Unit
-) {
-    val labels = remember(lenses) {
-        val available = lenses.filter { it.routes.isNotEmpty() }
-        val counts = available.groupingBy { it.label() }.eachCount()
-        available.associate { lens ->
-            val label = lens.label()
-            lens.key to if (counts[label] == 1) label else "$label · ${lens.key}"
-        }
-    }
-    Row(
-        modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        labels.forEach { (lensKey, label) ->
-            val active = lensKey == selectedKey
-            val shape = RoundedCornerShape(50)
-            Box(
-                Modifier.clip(shape)
-                    .selectable(active, enabled = enabled, role = Role.RadioButton) { choose(lensKey) }
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                BasicText(
-                    label,
-                    Modifier.background(if (active) Color.White else Color(0xDB212121), shape)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = TextStyle(color = if (active) Color.Black else Color.White,
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraIntent) -> Unit) {
@@ -357,7 +361,7 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
             )
         }
         val lens = state.activeLens ?: return@Box
-        MonitoringOverlays(state.monitoring, state.deviceLevel, Modifier.matchParentSize())
+        MonitoringOverlays(state.monitoring, state.deviceLevel, state.uiRotationDegrees, Modifier.matchParentSize())
         if (state.mode.creative) return@Box
         val controls = state.controls
         val canMeter = lens.maxAeRegions > 0 && !controls.manualExposure && !controls.aeLocked

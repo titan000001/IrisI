@@ -23,15 +23,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iris.camera.AudioLevel
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private val MeterText = TextStyle(Color.White, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+private val MeterText = Mono.copy(fontSize = 11.sp, lineHeight = 13.sp)
 private val Overload = Color(0xFFFF5454)
 
 private fun Float.dbLabel() = if (isFinite()) roundToInt().toString() else "−∞"

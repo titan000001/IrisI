@@ -59,13 +59,11 @@ internal class VideoRecorder(
         publish: (CameraTelemetry) -> Unit,
     ) {
         val option = settings.option
-        val owner = CameraPreview.Owner()
+        var producers: Producers? = null
         val video = MediaCodec.createByCodecName(option.encoderName)
         var input: Surface? = null
         var writer: P010Writer? = null
         var render: RenderSession? = null
-        var raw: RawVideoInput? = null
-        var opening = false
         val rotation = object : OrientationEventListener(context) {
             @Volatile var degrees: Int? = null
             override fun onOrientationChanged(orientation: Int) {
@@ -101,22 +99,14 @@ internal class VideoRecorder(
                 writer = P010Writer(input, option)
                 renderer.open(plan.copy(encoder = null, p010 = writer))
             }
-            if (option.pipeline == VideoPipelineMode.RAW_ISP) {
-                raw = RawVideoInput(option.inputSize, sensor, offsetNs, render)
-            }
-            val target = raw?.surface ?: checkNotNull(render.cameraSurface)
-            currentCoroutineContext().ensureActive()
-            manager.openCamera(option.route.cameraId, executor, owner.deviceCallback)
-            opening = true
-            val device = withTimeoutOrNull(5000) { owner.opened.await() } ?: error("Video open timed out")
-            val camera = configure(owner, device, option, target)
+            val pipeline = Producers(map, preview, controls, render, publish, session)
+            producers = pipeline
+            pipeline.open(lens, option, offsetNs)
             if (rotation.canDetectOrientation()) rotation.enable()
-            val pipeline = VideoRequests(owner, device, camera, target, render, raw, map, lens, preview,
-                option, controls, publish)
             ProAudioEngine(context, settings.audio).use { mic ->
-                pipeline.submit()
+                pipeline.active.submit()
                 while (!session.requested) {
-                    pipeline.poll()
+                    pipeline.active.poll()
                     mic.poll(null) { levels -> session.update { it.copy(levels = levels) } }
                     delay(6)
                 }
@@ -125,6 +115,7 @@ internal class VideoRecorder(
                     (if (lens.facing == Facing.FRONT) -angle else angle) + 360) % 360
                 try {
                     val clip = publishVideo(context) { fd, filename ->
+                        pipeline.lock(angle, orientation, plan.cleanTimestampOffsetNs)
                         record(fd, filename, settings, session, pipeline, orientation, video, mic)
                     }
                     Log.i(VERIFY, "Saved video file=${clip.first} actual=${clip.second}")
@@ -139,12 +130,12 @@ internal class VideoRecorder(
         } finally {
             rotation.disable()
             try {
-                if (opening) withContext(NonCancellable) { owner.close(option.route.cameraId) }
+                withContext(NonCancellable) { producers?.close() }
             } finally {
                 try {
                     render?.close()
                 } finally {
-                    raw?.close()
+                    producers?.retired?.close()
                     writer?.close()
                     input?.release()
                     video.release()
@@ -174,7 +165,7 @@ internal class VideoRecorder(
 
     private suspend fun record(
         fd: FileDescriptor, filename: String, settings: VideoSettings, session: VideoSession,
-        pipeline: VideoRequests, orientation: Int, video: MediaCodec, mic: ProAudioEngine,
+        pipeline: Producers, orientation: Int, video: MediaCodec, mic: ProAudioEngine,
     ): EncoderTelemetry {
         val aac = mic.encoder()
         val option = settings.option
@@ -187,18 +178,34 @@ internal class VideoRecorder(
                     val output = EncodedVideoInspection.telemetry(v, a, option.profile == ColorProfile.LOG)
                     session.update { it.copy(actual = output) }
                 }
-                pipeline.submit(recording = true)
+                pipeline.active.submit(recording = true)
                 pipeline.render.beginRecording()
                 val start = System.nanoTime()
                 Log.i(VERIFY, "Recording file=$filename rotation=$orientation")
                 try {
                     while (!session.stopping && currentCoroutineContext().isActive) {
-                        pipeline.poll()
-                        tracks.drain()
-                        val elapsed = (System.nanoTime() - start) / 1_000_000
-                        mic.poll(aac) { levels ->
-                            session.update { it.copy(levels = levels, elapsedMs = elapsed) }
+                        fun pump() {
+                            tracks.drain()
+                            mic.poll(aac) { levels ->
+                                session.update { it.copy(levels = levels, elapsedMs = (System.nanoTime() - start) / 1_000_000) }
+                            }
                         }
+                        val next = if (tracks.started) session.takeLens() else null
+                        if (next != null) {
+                            // Keep draining the one AAC/video pair while the HAL closes and reopens.
+                            withContext(NonCancellable) {
+                                val swap = async(Dispatchers.IO) { pipeline.switch(next, start) }
+                                while (!swap.isCompleted) {
+                                    pump()
+                                    delay(3)
+                                }
+                                swap.await()
+                            }
+                            if (pipeline.current == null) break
+                        }
+                        pipeline.active.poll()
+                        pump()
+                        val elapsed = (System.nanoTime() - start) / 1_000_000
                         check(elapsed < 5000 || tracks.started) { "No encoded samples" }
                         delay(4)
                     }
@@ -207,7 +214,7 @@ internal class VideoRecorder(
                 }
                 withContext(NonCancellable) {
                     session.stop()
-                    pipeline.stop(tracks) { mic.poll(aac) {} }
+                    pipeline.current?.stop(tracks) { mic.poll(aac) {} }
                     // Keep freeing codec buffers while EGL finishes the last queued swap.
                     val gpu = coroutineScope {
                         val final = async(Dispatchers.IO) { pipeline.render.endRecording() }
@@ -217,7 +224,7 @@ internal class VideoRecorder(
                         }
                         final.await()
                     }
-                    Log.i(VERIFY, "GPU final file=$filename $gpu pairingDrops=${pipeline.raw?.dropped ?: 0}")
+                    Log.i(VERIFY, "GPU final file=$filename $gpu pairingDrops=${pipeline.current?.raw?.dropped ?: 0}")
                     check(gpu.pipeline == option.pipeline && gpu.profile == option.profile && gpu.submitted > 0 &&
                         gpu.baked == captures.looks.bakeFor(option.profile)) { "GPU output unconfirmed" }
                     verified = gpu.profile == ColorProfile.LOG
@@ -253,14 +260,130 @@ internal class VideoRecorder(
         return EncodedVideoInspection.inspect(fd, filename, settings, verified, orientation)
     }
 
+    /** A camera owner lives for one input. The recorder, EGL context and sound clock outlive it. */
+    private inner class Producers(
+        val map: LensCapabilityMap, val preview: PreviewSpec, val controls: StateFlow<ManualControls>,
+        val render: RenderSession, val publish: (CameraTelemetry) -> Unit, val session: VideoSession,
+    ) {
+        var current: VideoRequests? = null
+        val active get() = checkNotNull(current)
+        var retired: RawVideoInput? = null
+        private var angle = 0
+        private var track = 0
+
+        fun lock(device: Int, orientation: Int, offset: Long) {
+            angle = device
+            track = orientation
+            if (active.option.route.sensorOrientation != null)
+                render.changeInput(active.option, active.lens.facing, device, orientation, offset)
+        }
+
+        suspend fun close() {
+            val old = current ?: return
+            current = null
+            retired = old.raw
+            old.owner.close(old.device.id)
+        }
+
+        @SuppressLint("MissingPermission")
+        suspend fun open(lens: LensCapabilities, option: VideoOption, initialOffset: Long? = null) {
+            val route = option.route
+            val bound = (route as? LensRoute.LogicalPhysicalSurface)?.physicalId
+            val sensor = manager.getCameraCharacteristics(bound ?: route.cameraId)
+            val realtime = sensor[Keys.SENSOR_INFO_TIMESTAMP_SOURCE] == Keys.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+            val offset = initialOffset ?: if (realtime) System.nanoTime() - SystemClock.elapsedRealtimeNanos() else 0L
+            if (initialOffset == null) {
+                render.changeInput(option, lens.facing, angle, track, if (Build.VERSION.SDK_INT < 33) offset else 0L)
+                retired?.close()
+                retired = null
+            }
+            val owner = CameraPreview.Owner()
+            val raw = if (option.pipeline == VideoPipelineMode.RAW_ISP)
+                RawVideoInput(option.inputSize, sensor, offset, render) else null
+            var opening = false
+            try {
+                val target = raw?.surface ?: checkNotNull(render.cameraSurface)
+                currentCoroutineContext().ensureActive()
+                manager.openCamera(route.cameraId, executor, owner.deviceCallback)
+                opening = true
+                val device = withTimeoutOrNull(5000) { owner.opened.await() } ?: error("Video open timed out")
+                val camera = configure(owner, device, option, target)
+                current = requests(owner, device, camera, target, raw, lens, option)
+            } catch (e: Throwable) {
+                withContext(NonCancellable) { if (opening) owner.close(route.cameraId) }
+                raw?.close()
+                throw e
+            }
+        }
+
+        private fun requests(owner: CameraPreview.Owner, device: CameraDevice, camera: CameraCaptureSession,
+                             target: Surface, raw: RawVideoInput?, lens: LensCapabilities, option: VideoOption) =
+            VideoRequests(owner, device, camera, target, render, raw, map, lens,
+                preview.copy(sensorOrientation = option.route.sensorOrientation, facing = lens.facing),
+                option, controls, publish)
+
+        suspend fun switch(next: LensCapabilities, start: Long) {
+            val old = active
+            if (next.key == old.lens.key) return session.settle()
+            val label = "${old.lens.key} -> ${next.key}"
+            val options = next.producers(old.option)
+            val candidates = options.map { next.forVideo(it, map) to it } + (old.lens to old.option)
+            for ((lens, option) in candidates) {
+                val previous = current
+                val zoom = previous?.option?.canZoomTo(option) == true
+                val path = if (zoom) "zoom" else "swap"
+                try {
+                    Log.i(VERIFY, "Lens switch $label elapsedMs=${(System.nanoTime()-start)/1_000_000} " +
+                        "path=$path target=${lens.key} ratio=${(option.route as? LensRoute.LogicalZoomRatio)?.ratio}")
+                    if (zoom && previous != null) {
+                        current = requests(previous.owner, previous.device, previous.camera, previous.target,
+                            null, lens, option)
+                    } else {
+                        close()
+                        open(lens, option)
+                    }
+                    val producer = active
+                    val before = render.lastEncodedNs
+                    producer.submit(recording = true)
+                    val confirmed = withTimeoutOrNull(if (zoom) 700L else 2600L) {
+                        while (producer.confirmation == null || producer.firstDeltaUs == null || render.lastEncodedNs <= before) {
+                            producer.poll(probing = true)
+                            delay(4)
+                        }
+                        producer.confirmation
+                    } ?: error("Physical lens unconfirmed")
+                    session.activate(lens, option)
+                    publish(confirmed)
+                    val recovered = lens.key == old.lens.key
+                    session.settle(if (recovered) "Lens unavailable · previous lens restored" else null)
+                    Log.i(VERIFY, "Lens confirmed $label path=$path restored=$recovered elapsedMs=${(System.nanoTime()-start)/1_000_000} " +
+                        "activePhysicalId=${confirmed.activePhysicalId} outputPhysicalId=${confirmed.outputPhysicalId} " +
+                        "openedId=${confirmed.openedId} zoom=${confirmed.zoomRatio} deltaUs=${producer.firstDeltaUs}")
+                    return
+                } catch (e: Exception) {
+                    Log.w(VERIFY, "Lens switch $label path=$path failed $e")
+                }
+            }
+            close()
+            session.settle("Camera unavailable · saving take")
+            session.stop()
+        }
+    }
+
+    private class RequestTag(val owner: Any, val revision: Long, val recording: Boolean)
+
     private inner class VideoRequests(
-        private val owner: CameraPreview.Owner, private val device: CameraDevice,
-        private val camera: CameraCaptureSession, private val target: Surface,
+        val owner: CameraPreview.Owner, val device: CameraDevice,
+        val camera: CameraCaptureSession, val target: Surface,
         val render: RenderSession, val raw: RawVideoInput?,
-        private val map: LensCapabilityMap, private val lens: LensCapabilities, spec: PreviewSpec,
-        private val option: VideoOption, private val controls: StateFlow<ManualControls>,
+        private val map: LensCapabilityMap, val lens: LensCapabilities, spec: PreviewSpec,
+        val option: VideoOption, private val controls: StateFlow<ManualControls>,
         private val publish: (CameraTelemetry) -> Unit,
     ) {
+        private val identity = Any()
+        private val baseline = render.lastEncodedNs
+        var firstDeltaUs: Long? = null
+        var confirmation: CameraTelemetry? = null
         private val route = option.route
         private val bound = (route as? LensRoute.LogicalPhysicalSurface)?.physicalId
         private val manual = ManualRequests(lens, spec, lens.activeArray ?: map.activeArrays[route.cameraId],
@@ -278,6 +401,7 @@ internal class VideoRecorder(
                 ?.contains(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON) == true
         private var previous: ManualControls? = null
         private var recording = false
+        private var mismatchSince = 0L
         private var lastFrame = System.nanoTime()
         private var revision = 0L
         private var reported = 0L
@@ -303,7 +427,7 @@ internal class VideoRecorder(
         }
 
         fun submit(recording: Boolean = false) {
-            val next = controls.value
+            val next = Manual3AMath.clamp(controls.value.copy(meteringPoint = controls.value.meteringPoint.takeIf { confirmation != null }), lens)
             fun request(value: ManualControls): CaptureRequest.Builder? {
                 val b = manual.builder(device, CameraDevice.TEMPLATE_RECORD, value)
                 b.addTarget(target)
@@ -325,7 +449,7 @@ internal class VideoRecorder(
                 applied = ManualControls()
                 checkNotNull(request(applied))
             }
-            builder.setTag(++revision to recording)
+            builder.setTag(RequestTag(identity, ++revision, recording))
             lastSequence = camera.setSingleRepeatingRequest(builder.build(), executor, callback)
             for (trigger in manual.triggers(previous, applied)) {
                 builder.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
@@ -335,34 +459,53 @@ internal class VideoRecorder(
             this.recording = recording
         }
 
-        fun poll(finishing: Boolean = false) {
+        fun poll(finishing: Boolean = false, probing: Boolean = false) {
+            val pts = render.lastEncodedNs
+            if (firstDeltaUs == null && pts > baseline) firstDeltaUs = (pts - baseline) / 1000
             render.checkHealth()
             raw?.poll()
             while (true) {
                 val pending = owner.results.tryReceive()
                 pending.exceptionOrNull()?.let { throw it }
                 val result = pending.getOrNull() ?: break
+                val tag = result.request.tag as? RequestTag ?: continue
+                if (tag.owner !== identity) continue
                 lastFrame = System.nanoTime()
                 val child = result.physicalResult(route)
                 val frame = result.telemetry(device.id, route, map, child)
                 manual.observe(child ?: result, frame.capture)
-                val tag = result.request.tag as Pair<*, *>
+                if (frame.confirms(lens, route)) {
+                    confirmation = frame
+                    mismatchSince = 0L
+                } else if (route is LensRoute.LogicalZoomRatio) {
+                    confirmation = null
+                    if (mismatchSince == 0L) {
+                        mismatchSince = lastFrame
+                        Log.w(VERIFY, "Zoom mismatch requested=${lens.key} actual=$frame")
+                    }
+                    if (!recording && lastFrame - mismatchSince > 500_000_000L &&
+                        lens.video.options.any { it.route is LensRoute.LogicalPhysicalSurface &&
+                            it.pipeline == option.pipeline && it.profile == option.profile &&
+                            it.fps == option.fps && it.size == option.size }) {
+                        error("Logical camera substituted a different sensor, retry bound output")
+                    }
+                }
                 val metadata = if (bound != null) child ?: result else result
                 raw?.result(metadata)
-                val sequence = tag.first as Long
+                val sequence = tag.revision
                 if (sequence > reported) {
                     reported = sequence
                     Log.i(VERIFY, "Video TotalCaptureResult revision=$sequence frame=${result.frameNumber} " +
-                        "recording=${tag.second} bound=$bound requestedFps=${option.fps} " +
+                        "recording=${tag.recording} bound=$bound requestedFps=${option.fps} " +
                         "pipeline=${option.pipeline} requestedEdge=$edge requestedNoise=$noise " +
                         "edge=${metadata[CaptureResult.EDGE_MODE]} noise=${metadata[CaptureResult.NOISE_REDUCTION_MODE]} " +
                         "fpsRange=${result[CaptureResult.CONTROL_AE_TARGET_FPS_RANGE]} " +
                         "frameDurationNs=${result[CaptureResult.SENSOR_FRAME_DURATION]} " +
                         "crop=${result[CaptureResult.SCALER_CROP_REGION]} $frame")
                 }
-                publish(frame)
+                if (!probing) publish(frame)
             }
-            if (finishing) return
+            if (finishing || probing) return
             check(System.nanoTime() - lastFrame < 4_000_000_000L) { "No video capture result" }
             if (controls.value != previous) submit(recording)
         }

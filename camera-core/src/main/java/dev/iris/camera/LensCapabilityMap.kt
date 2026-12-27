@@ -109,6 +109,20 @@ data class LensCapabilityMap(
     val activeArrays: Map<String, Dimensions> = emptyMap(),
     val capabilitiesById: Map<String, ManualCapabilities> = emptyMap(),
 ) {
+    // Keep capability discovery lossless. Optical grouping only changes presentation and selection.
+    internal val optics by lazy { OpticalLenses(this) }
+    internal val primaryByFacing by lazy {
+        lenses.filter { it.routes.isNotEmpty() }.groupBy { it.facing }.mapValues { (_, members) ->
+            members.maxWith(compareBy<LensCapabilities> { lens ->
+                lens.routes.any { it is LensRoute.LogicalZoomRatio && abs(it.ratio - 1f) < 0.01f }
+            }.thenBy { lens ->
+                lens.logicalId != null && lens.activeArray != null && lens.activeArray == activeArrays[lens.logicalId]
+            }.thenBy { it.sensorSizeMm?.let { size -> size.width * size.height } ?: 0f }
+                .thenBy { it.activeArray?.area ?: 0L }
+                .thenBy { it.rawSensorSupported }.thenBy { it.supportsManualExposure })
+        }
+    }
+
     companion object {
         /** Deduplicate by camera identity, never by label, focal length or camera list order. */
         internal fun group(cameras: List<CameraInfo>): LensCapabilityMap {
@@ -161,6 +175,9 @@ data class LensCapabilityMap(
         }
     }
 }
+
+internal fun LensCapabilityMap.defaultLensKey(): String? =
+    Facing.entries.firstNotNullOfOrNull { primaryByFacing[it]?.key }
 
 /** Platform-independent snapshot of one CameraCharacteristics record. */
 internal data class CameraInfo(

@@ -33,28 +33,37 @@ class EncodedVideoGeometryTest {
         assertEquals(100_000_000, EncodedVideoProbe.bitrateForEncoder(100_000_000, range))
     }
 
-    @Test fun rejectBlackAndHistoricalHlgRegression() {
-        assertFalse(EncodedVideoInspection.Luma(0.0, 0.0).passes(false))
-        assertFalse(EncodedVideoInspection.Luma(1.0, 3.0).passes(true))
-        assertTrue(EncodedVideoInspection.Luma(35.0, 200.0).passes(true))
+    @Test fun rejectBlackAndKeepDimHlg() {
+        assertFalse(EncodedVideoInspection.Luma(0.0, 0.0).nonBlack)
+        assertTrue(EncodedVideoInspection.Luma(0.141, 2.4304).lowLight)
+        assertTrue(EncodedVideoInspection.Luma(0.141, 2.4304).nonBlack)
+        assertTrue(EncodedVideoInspection.Luma(35.0, 200.0).nonBlack)
     }
 
     @Test fun blackMidpointRetriesAndStopsAtFirstGoodFrame() {
         val offsets = mutableListOf<Long>()
-        val result = EncodedVideoInspection.verifyFrames(1000, hlg = true) { time ->
+        val result = EncodedVideoInspection.verifyFrames(1000) { time ->
             offsets += time
-            if (time == 500L) EncodedVideoInspection.Luma(1.0, 3.0)
+            if (time == 500L) EncodedVideoInspection.Luma(0.0, 0.0)
             else EncodedVideoInspection.Luma(42.0, 107.0)
         }
         assertEquals(listOf(500L, 250L), offsets)
         assertEquals(250L, result.first)
-        assertTrue(result.second.passes(true))
+        assertTrue(result.second.nonBlack)
+    }
+
+    @Test fun nightClipSurvivesBlackFade() {
+        val result = EncodedVideoInspection.verifyFrames(1000) {
+            val max = if (it == 750L) 0.01 else 0.0
+            EncodedVideoInspection.Luma(0.0, max)
+        }
+        assertTrue(result.second.nonBlack && result.second.lowLight)
     }
 
     @Test fun everyProbeBlackStillFails() {
-        val result = EncodedVideoInspection.verifyFrames(1000, hlg = false) {
+        val result = EncodedVideoInspection.verifyFrames(1000) {
             EncodedVideoInspection.Luma(0.0, 0.0)
         }
-        assertFalse(result.second.passes(false))
+        assertFalse(result.second.nonBlack)
     }
 }

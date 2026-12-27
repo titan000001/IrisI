@@ -36,6 +36,10 @@ internal class GpuSession(
     @Volatile private var error: Throwable? = null
     private var startNs = Long.MAX_VALUE
     private var lastTimestamp = 0L
+    private val timeline = RecordingClock()
+    private var offset = plan.cleanTimestampOffsetNs
+    @Volatile override var lastEncodedNs = 0L
+        private set
     private var submitted = 0L
     private var gaps = 0L
     private var frameMs = 0f
@@ -57,7 +61,7 @@ internal class GpuSession(
                         if (!closed && error == null) guarded {
                             val now = System.nanoTime()
                             shader.upload(stream)
-                            draw(stream.timestamp + plan.cleanTimestampOffsetNs, now)
+                            draw(stream.timestamp + offset, now)
                         }
                     }, handler)
                 }
@@ -110,7 +114,19 @@ internal class GpuSession(
         }
     }
 
-    private fun draw(timestamp: Long, now: Long) {
+    override fun changeInput(option: VideoOption, facing: Facing, deviceDegrees: Int, trackDegrees: Int,
+                             offsetNs: Long) = sync {
+        checkHealth()
+        check(option.pipeline == pipeline && option.profile == profile)
+        shader.changeInput(option, facing, deviceDegrees, trackDegrees)
+        texture?.setDefaultBufferSize(option.inputSize.width, option.inputSize.height)
+        offset = offsetNs
+        timeline.resetProducer()
+    }
+
+    private fun draw(sourceNs: Long, now: Long) {
+        val timestamp = if (startNs != Long.MAX_VALUE && interval == null)
+            timeline.pts(sourceNs, now, lastTimestamp) else sourceNs
         if (timestamp <= lastTimestamp) return
         val looks = plan.looks()
         shader.select(looks.activeLut, load)
@@ -135,6 +151,7 @@ internal class GpuSession(
                 submitted++
                 egl.bind(false)
             }
+            if (submitted > before) lastEncodedNs = pts
             if (clock != null && submitted > before) {
                 plan.onFrameCount(submitted)
                 if (submitted <= 6 || submitted % 60 == 0L) {
@@ -153,7 +170,7 @@ internal class GpuSession(
         }
     }
 
-    private fun stats() = GpuTelemetry(pipeline, plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size,
+    private fun stats() = GpuTelemetry(pipeline, shader.input,
         plan.option?.size ?: plan.lightPaintSize ?: plan.preview.size, submitted,
         if (interval != null) codecDrops else maxOf(gaps, rejected.get()) + codecDrops,
         frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp)

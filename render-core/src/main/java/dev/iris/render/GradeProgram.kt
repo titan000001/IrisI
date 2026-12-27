@@ -35,17 +35,20 @@ internal fun linkProgram(assets: AssetManager, fragment: String, raw: Boolean = 
 internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) {
     private val program = linkProgram(assets, "iris.frag", plan.option?.pipeline == VideoPipelineMode.RAW_ISP)
     fun bind() = glUseProgram(program)
-    private val input = plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size
+    var input = plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size
+        private set
     private val output = plan.option?.size ?: input
-    private val crop = VideoCrop.center(input, output)
+    private var crop = VideoCrop.center(input, output)
     private var firstTransform = true
     private val locations = mutableMapOf<String, Int>()
     private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(program, name) }
     private val textures = IntArray(3)
     val transform = FloatArray(16)
-    private val front = plan.preview.facing == Facing.FRONT
-    private val angle = (plan.preview.sensorOrientation ?: 0) + if (front) plan.rotationDegrees else -plan.rotationDegrees
-    val previewTurns = ((angle + 360) % 360) / 90
+    private var front = plan.preview.facing == Facing.FRONT
+    private var sensor = plan.preview.sensorOrientation ?: 0
+    private val angle get() = sensor + if (front) plan.rotationDegrees else -plan.rotationDegrees
+    private var encodeTransform = RecordingTransform(0, false, false)
+    val previewTurns get() = ((angle + 360) % 360) / 90
     private val raw = plan.option?.pipeline == VideoPipelineMode.RAW_ISP
     private var active: LutAsset? = null
     private val unity = floatArrayOf(1f,1f,1f,1f)
@@ -89,6 +92,28 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     private fun health(op: String) {
         val code = glGetError()
         check(code == GL_NO_ERROR) { "$op GL error 0x" + code.toString(16) }
+    }
+
+    fun changeInput(option: VideoOption, facing: Facing, device: Int, track: Int) {
+        bind()
+        front = facing == Facing.FRONT
+        sensor = requireNotNull(option.route.sensorOrientation)
+        encodeTransform = RecordingTransform.relative(sensor, front, device, track)
+        if (raw && input != option.inputSize) {
+            glActiveTexture(GL_TEXTURE0)
+            glDeleteTextures(1, textures, 0)
+            glGenTextures(1, textures, 0)
+            glBindTexture(GL_TEXTURE_2D, textures[0])
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_R16UI, option.inputSize.width, option.inputSize.height)
+        }
+        input = option.inputSize
+        val swapped = encodeTransform.turns % 2 != 0
+        crop = VideoCrop.center(input, if (swapped) Dimensions(output.height, output.width) else output)
+        firstTransform = true
+        health("switch")
+        Log.i(VERIFY, "GPU input facing=$facing sensor=$sensor device=$device track=$track $encodeTransform $crop")
     }
 
     fun cameraTexture() = SurfaceTexture(textures[0]).apply { setDefaultBufferSize(input.width, input.height) }
@@ -148,8 +173,9 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     fun draw(encode: Boolean, bake: Boolean, compare: Boolean = false) {
         val size = if (encode) output else plan.preview.size
         val profile = if (encode) requireNotNull(plan.option).profile else ColorProfile.REC_709
-        glUniform1i(loc("turns"), if (encode) 0 else previewTurns)
-        glUniform1i(loc("mirror"), if (!encode && front) 1 else 0)
+        glUniform1i(loc("turns"), if (encode) encodeTransform.turns else previewTurns)
+        glUniform1i(loc("mirror"), if (if (encode) encodeTransform.mirrorX else front) 1 else 0)
+        glUniform1i(loc("mirrorY"), if (encode && encodeTransform.mirrorY) 1 else 0)
         // OES already has the crop in its texture matrix.
         glUniform2f(loc("crop"), if (raw) crop.uvX else 1f, if (raw) crop.uvY else 1f)
         matrix("gamut", VfVideoGrade.gamut(profile))

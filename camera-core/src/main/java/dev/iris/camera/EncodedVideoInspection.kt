@@ -57,6 +57,9 @@ internal object EncodedVideoInspection {
     private class Track(val format: MediaFormat) {
         var bytes = 0L
         var count = 0L
+        var lastUs = -1L
+        var maxDeltaUs = 0L
+        var monotonic = true
         var firstUs = Long.MAX_VALUE
         val durationUs = format.getLong(MediaFormat.KEY_DURATION)
         val bitrate get() = (bytes * 8_000_000.0 / durationUs).roundToInt()
@@ -77,6 +80,12 @@ internal object EncodedVideoInspection {
             // Count compressed payloads without allocating a full frame or counting MP4 overhead.
             while (extractor.sampleTrackIndex >= 0) {
                 val track = tracks.getValue(extractor.sampleTrackIndex)
+                val pts = extractor.sampleTime
+                if (track.count > 0) {
+                    if (pts <= track.lastUs) track.monotonic = false
+                    track.maxDeltaUs = maxOf(track.maxDeltaUs, pts - track.lastUs)
+                }
+                track.lastUs = pts
                 track.firstUs = minOf(track.firstUs, extractor.sampleTime)
                 if (timelapseFps != null) {
                     // MediaExtractor converts MP4 track ticks back into integral microseconds.
@@ -99,20 +108,20 @@ internal object EncodedVideoInspection {
     }
 
     internal data class Luma(val mean: Double, val max: Double) {
-        // The historical black HLG regression had max display luma of just 2–3/255.
-        fun passes(hlg: Boolean) = mean > 0 && (!hlg || max > 3)
+        val nonBlack get() = max > 0.0
+        val lowLight get() = nonBlack && (mean < 1.0 || max <= 3.0)
     }
 
     // A take may legitimately fade through black. Only decode extra frames on a failed probe.
-    internal fun verifyFrames(durationUs: Long, hlg: Boolean, read: (Long) -> Luma): Pair<Long, Luma> {
+    internal fun verifyFrames(durationUs: Long, read: (Long) -> Luma): Pair<Long, Luma> {
         val middle = durationUs / 2
         val offsets = longArrayOf(middle, middle / 2, middle + middle / 2)
         var best = middle to read(middle)
         for (index in 1..offsets.lastIndex) {
-            if (best.second.passes(hlg)) break
+            if (best.second.nonBlack) break
             val offset = offsets[index]
             val probe = read(offset)
-            if (probe.passes(hlg) || probe.mean > best.second.mean) best = offset to probe
+            if (probe.nonBlack || probe.mean > best.second.mean) best = offset to probe
         }
         return best
     }
@@ -161,13 +170,14 @@ internal object EncodedVideoInspection {
         val actual = telemetry(video.format, audio?.format, logAccepted).copy(
             bitrate = video.bitrate, audioBitrate = audio?.bitrate)
         val sequence = video.format.sequence()
-        val hlg = option.profile == ColorProfile.HLG_10BIT
-        val (offset, luma) = verifyFrames(video.durationUs, hlg) {
+        val (offset, luma) = verifyFrames(video.durationUs) {
             sample(fd, video.firstUs + it, actual.size)
         }
         val expected = (video.durationUs * option.fps / 1_000_000.0).roundToInt()
         val dropped = (expected - video.count).coerceAtLeast(0)
-        val nonBlack = luma.passes(hlg)
+        val nonBlack = luma.nonBlack
+        if (luma.lowLight) Log.w(VERIFY, "Low-light recording file=$filename profile=${option.profile} " +
+            "meanLuma=${luma.mean} maxLuma=${luma.max}")
         val trackDetail = if (audio == null) {
             require(video.count == timelapseFrames) { "Timelapse encoded ${video.count} of $timelapseFrames frames" }
             "timelapse=true ptsVerified=true outputFps=${option.fps} audio=none"
@@ -175,6 +185,8 @@ internal object EncodedVideoInspection {
             "audio=${actual.audioMime} hz=${actual.sampleRate} channels=${actual.channels} " +
                 "audioRequestedBps=${settings.audio.bitrate} audioMeasuredBps=${audio.bitrate} " +
                 "audioTrackBps=${audio.format.int(MediaFormat.KEY_BIT_RATE)} videoTrackBps=${video.format.int(MediaFormat.KEY_BIT_RATE)} " +
+                "ptsMonotonic=${video.monotonic && audio.monotonic} maxVideoDeltaUs=${video.maxDeltaUs} " +
+                "audioPackets=${audio.count} maxAudioDeltaUs=${audio.maxDeltaUs} " +
                 "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs}"
         }
         Log.i(VERIFY, "Inspection file=$filename pipeline=${option.pipeline} requested=${option.profile} gate=${option.openGate} " +

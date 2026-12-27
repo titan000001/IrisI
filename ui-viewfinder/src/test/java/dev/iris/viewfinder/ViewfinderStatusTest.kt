@@ -1,0 +1,179 @@
+package dev.iris.viewfinder
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import dev.iris.camera.AudioSettings
+import dev.iris.camera.CameraMode
+import dev.iris.camera.CameraPreset
+import dev.iris.camera.CameraState
+import dev.iris.camera.CameraTelemetry
+import dev.iris.camera.CaptureMode
+import dev.iris.camera.CaptureTelemetry
+import dev.iris.camera.ColorProfile
+import dev.iris.camera.DeviceLevelState
+import dev.iris.camera.Dimensions
+import dev.iris.camera.Facing
+import dev.iris.camera.GpuTelemetry
+import dev.iris.camera.LensRoute
+import dev.iris.camera.ManualControls
+import dev.iris.camera.PreviewSpec
+import dev.iris.camera.RecordingPhase
+import dev.iris.camera.VideoOption
+import dev.iris.camera.VideoPipelineMode
+import dev.iris.camera.VideoSettings
+import dev.iris.camera.VideoStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ViewfinderStatusTest {
+    private val size = Dimensions(128, 96)
+    private val route = LensRoute.DirectOpen("fixture", listOf(size), null)
+    private val option = VideoOption(size, true, 30, ColorProfile.LOG, "fixture", "video/hevc", 1..10,
+        route, main10 = true)
+    private val video = VideoStatus(VideoSettings(option, 8, AudioSettings()))
+
+    @Test fun headerExposureRequiresAnObservedResult() {
+        val state = CameraState(controls = ManualControls(iso = 1600, exposureTimeNs = 4_000_000_000))
+        assertFalse(state.telemetryExpanded)
+        assertEquals("—", state.statusFields().iso)
+        assertEquals("—", state.statusFields().shutter)
+        val sensor = CameraTelemetry("fixture", null, null, null, size,
+            capture = CaptureTelemetry(iso = 200, exposureTimeNs = 8_333_333))
+        val fields = state.copy(telemetry = sensor).statusFields()
+        assertEquals("PHOTO", fields.mode)
+        assertEquals("128×96", fields.format)
+        assertEquals("200", fields.iso)
+        assertEquals("1/120s", fields.shutter)
+    }
+
+    @Test fun shutterControlSeparatesLongStillTargetFromCappedLiveReadout() {
+        assertEquals("SS 4s", shutterTab(4_000_000_000, 33_330_682))
+        assertEquals("SS 1/20s", shutterTab(50_000_000, 33_330_682))
+        assertEquals("SS", shutterTab(33_333_333, 33_330_682))
+        assertEquals("SS", shutterTab(null, 33_330_682))
+        assertEquals("SS", shutterTab(4_000_000_000, null))
+    }
+
+    @Test fun compactFormatFollowsLiveDepthAndDropsOnlyWarnDuringVideo() {
+        val state = CameraState(mode = CameraMode.VIDEO, video = video, batteryPercent = 72)
+        assertEquals("OG 128×96 30p 10b", state.statusFields().format)
+        val output = Dimensions(64, 48)
+        val gpu = GpuTelemetry(VideoPipelineMode.CLEAN_GPU, size, output, 12, 3, 11f, 8, ColorProfile.REC_709, false)
+        val active = state.copy(video = video.copy(gpu = gpu, phase = RecordingPhase.RECORDING))
+        assertEquals("OG 64×48 30p 8b", active.statusFields().format)
+        assertTrue(active.statusFields().warning)
+        assertEquals("↓3 72%", active.statusFields().health)
+        assertFalse(state.copy(video = video.copy(gpu = gpu)).statusFields().warning)
+        assertFalse(active.copy(mode = CameraMode.PHOTO).statusFields().warning)
+    }
+
+    @Test fun batteryAndCreativeModesOmitMissingMetadata() {
+        assertNull(CameraState(batteryPercent = -1).statusFields().battery)
+        assertNull(CameraState(batteryPercent = 101).statusFields().battery)
+        assertTrue(CameraState(batteryPercent = 15).statusFields().lowBattery)
+        assertFalse(CameraState(batteryPercent = 16).statusFields().lowBattery)
+        val paint = CameraState(mode = CameraMode.LIGHT_PAINT, preview = PreviewSpec(size, null, Facing.BACK, size))
+        assertEquals("128×96", paint.statusFields().format)
+        val lapse = paint.copy(mode = CameraMode.TIMELAPSE).statusFields()
+        assertEquals("LAPSE", lapse.mode)
+        assertEquals("128×96 24p", lapse.format)
+    }
+
+    @Test fun interruptedAnimationsCrossZeroAlongTheShortestArc() {
+        assertEquals(360f, nearestRotation(270f, 0), .001f)
+        assertEquals(-90f, nearestRotation(0f, 270), .001f)
+        assertEquals(450f, nearestRotation(338.5f, 90), .001f)
+        assertEquals(-720f, nearestRotation(-787f, 0), .001f)
+    }
+
+    @Test fun levelIsRelativeToEachDisplayQuadrantWithoutAlteringTelemetry() {
+        listOf(0f to 0, 90f to 270, -90f to 90, -180f to 180).forEach { (roll, degrees) ->
+            val source = DeviceLevelState(roll + .5f, .8f, false)
+            val adjusted = source.relativeTo(degrees)
+            assertEquals(.5f, adjusted.rollDegrees, .001f)
+            assertTrue(adjusted.isLevel)
+            assertFalse(source.isLevel)
+            assertFalse(source.copy(pitchDegrees = 1.5f).relativeTo(degrees).isLevel)
+            assertFalse(source.copy(rollDegrees = roll - 1.5f).relativeTo(degrees).isLevel)
+        }
+    }
+}
+
+class PresetSheetTest {
+    private val preset = CameraPreset("saved", "Night Test")
+    private val library = listOf(preset, CameraPreset("starter", "Light Painting", isStarter = true))
+
+    @Test fun savingAndRenamingMatchTheStoreNameRules() {
+        assertNotNull(presetNameError("  ", library, null))
+        assertNotNull(presetNameError("two\nlines", library, null))
+        assertNotNull(presetNameError("Night TEST  ", library, null))
+        assertNotNull(presetNameError(" light painting", library, preset.id))
+        assertNull(presetNameError(" Night Test ", library, preset.id))
+        assertNull(presetNameError("ঘুম", library, null))
+        val longest = "A".repeat(CameraPreset.MAX_NAME_LENGTH)
+        assertNull(presetNameError(longest, library, null))
+        assertNotNull(presetNameError(longest + "B", library, null))
+    }
+
+    @Test fun burstAndVideoRowsDescribeTheStoredRig() {
+        assertEquals("DNG ×3 · ±2 EV", preset.copy(captureMode = CaptureMode.RAW_BURST, burstLimit = 3,
+            burstBracketEvStep = 2f).summary())
+        assertEquals("RAW ISP · Open Gate · S-Log3 · 30p", preset.copy(mode = CameraMode.VIDEO, openGate = true,
+            videoPipeline = VideoPipelineMode.RAW_ISP, videoProfile = ColorProfile.LOG).summary())
+        assertEquals("DNG · ISO 400 · 4s", preset.copy(manual3A = ManualControls(400, 4_000_000_000)).summary())
+        assertEquals("Lighten", preset.copy(mode = CameraMode.LIGHT_PAINT).summary())
+        assertEquals("Timelapse 5s · 10-bit Log", preset.copy(mode = CameraMode.TIMELAPSE,
+            timelapseIntervalMs = 5000).summary())
+    }
+
+    @Test fun stillBadgeOnlyAdvertisesAnActualBake() {
+        val look = preset.copy(activeLutId = "asset", lutBakeIn = true)
+        assertEquals("DNG", look.summary())
+        assertEquals("JPEG + LUT", look.copy(captureMode = CaptureMode.CLEAN_JPEG).summary())
+        assertEquals("JPEG", look.copy(captureMode = CaptureMode.CLEAN_JPEG, lutBakeIn = false).summary())
+    }
+}
+
+class QuickReviewTest {
+    private val window = Size(400f, 400f)
+    private val center = Offset(200f, 200f)
+
+    @Test fun badgeRequiresActualVideoBitDepthOrRawIdentity() {
+        assertEquals("DNG", reviewBadge("still.DNG", "image/*", false, null))
+        assertEquals("DNG", reviewBadge("still", "image/x-adobe-dng", false, null))
+        assertNull(reviewBadge("still.jpg", "image/jpeg", false, 10))
+        assertEquals("VID", reviewBadge("10bit.mp4", "video/mp4", true, null))
+        assertEquals("VID", reviewBadge("clip.mp4", "video/mp4", true, 8))
+        assertEquals("10-BIT", reviewBadge("clip.mp4", "video/mp4", true, 10))
+    }
+
+    @Test fun fileSizeUsesDecimalUnitsAndSkipsUnavailableValues() {
+        assertNull((-1L).fileSize())
+        assertNull(0L.fileSize())
+        assertEquals("900 B", 900L.fileSize())
+        assertEquals("8.5 KB", 8_500L.fileSize())
+        assertEquals("6.4 MB", 6_400_000L.fileSize())
+        assertEquals("5.12 GB", 5_120_000_000L.fileSize())
+    }
+
+    @Test fun pinchPreservesTheImagePointUnderTheFingers() {
+        val gesture = ReviewTransform().change(window, window, Offset(100f, 150f), Offset(4f, 3f), 2f)
+        assertEquals(Offset(104f, 53f), gesture.offset)
+        assertEquals(2f, gesture.zoom, .001f)
+        assertEquals(ReviewTransform(), gesture.change(window, window, center, Offset.Zero, .25f))
+    }
+
+    @Test fun letterboxBarsNeverBecomePanSpace() {
+        val wide = Size(1200f, 300f)
+        val moved = ReviewTransform().change(window, wide, center, Offset(900f, -900f), 2f)
+        assertEquals(Offset(200f, 0f), moved.offset)
+        val deep = moved.change(window, wide, center, Offset(-9999f, 9999f), 20f)
+        assertEquals(8f, deep.zoom, .001f)
+        assertEquals(Offset(-1400f, 200f), deep.offset)
+        assertEquals(deep, deep.change(Size.Zero, wide, center, Offset.Zero, 1f))
+    }
+}

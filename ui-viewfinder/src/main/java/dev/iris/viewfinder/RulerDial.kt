@@ -25,13 +25,14 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal val DialFeedback = androidx.compose.runtime.compositionLocalOf { true }
 
 /** The center is fixed. One tick of travel always changes the selected hardware index by one. */
 @Composable
@@ -40,6 +41,7 @@ internal fun RulerDial(
     majorEvery: Int, onSelect: (Int) -> Unit,
 ) {
     val host = LocalView.current
+    val haptics by rememberUpdatedState(DialFeedback.current)
     val measure = rememberTextMeasurer(cacheSize = 20)
     val selected by rememberUpdatedState(index)
     val select by rememberUpdatedState(onSelect)
@@ -71,7 +73,7 @@ internal fun RulerDial(
                     cursor = position
                     val next = position.roundToInt()
                     if (next != current) {
-                        host.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        if (haptics) host.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         current = next
                     } else if (!tap) return
                     select(next)
@@ -101,7 +103,7 @@ internal fun RulerDial(
         val span = (center.x / spacing).toInt() + 1
         val visible = position.roundToInt()
         val baseline = 24.dp.toPx()
-        val style = TextStyle(color = Color.LightGray, fontSize = 11.sp)
+        val style = Mono.copy(color = Secondary, fontSize = 11.sp, lineHeight = 13.sp)
         var rightEdge = Float.NEGATIVE_INFINITY
         for (tick in maxOf(0, visible - span)..minOf(last, visible + span)) {
             val x = center.x + (tick - position) * spacing

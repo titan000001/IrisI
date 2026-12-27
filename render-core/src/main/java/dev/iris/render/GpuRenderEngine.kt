@@ -19,7 +19,7 @@ class GpuRenderEngine(context: Context) : RenderEngine {
     private val imports = File(app.filesDir, "luts")
     private val bundled = listOf("Classic Film", "Slide Chrome", "2012 Digital").map {
         LutAsset("asset:$it", it, "luts/$it.cube")
-    }
+    } + BuiltInCinemaLuts.assets
     private var cached: Pair<LutAsset, CubeLut>? = null
 
     override fun open(plan: RenderPlan): RenderSession = GpuSession(plan, app.assets, ::load)
@@ -30,11 +30,39 @@ class GpuRenderEngine(context: Context) : RenderEngine {
         it.isFile && it.extension == "cube"
     }.sortedByDescending { it.lastModified() }.map(::asset)
 
-    override fun importLut(uri: Uri): LutAsset {
+    @Synchronized override fun removeLut(asset: LutAsset) {
+        require(asset !in bundled && asset in catalog()) { "Only imported looks can be removed" }
+        val file = File(imports, asset.path)
+        check(file.canonicalFile.parentFile == imports.canonicalFile && file.delete()) { "Could not remove LUT" }
+        if (cached?.first == asset) cached = null
+    }
+
+    private fun displayName(uri: Uri): String {
         val resolver = app.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: uri.lastPathSegment.orEmpty()
+    }
+
+    override fun importLuts(uris: List<Uri>): LutBatchImportResult {
+        val imported = mutableListOf<LutAsset>()
+        val failures = mutableListOf<String>()
+        for (uri in uris.distinct()) {
+            try {
+                imported += importLut(uri)
+            } catch (error: Exception) {
+                val label = runCatching { displayName(uri).substringAfterLast('/') }.getOrDefault("")
+                val reason = error.message ?: "Invalid cube"
+                failures += if (label.isNotBlank()) "$label: $reason" else reason
+                Log.w(VERIFY, "Batch LUT import skipped name=$label reason=$reason")
+            }
+        }
+        return LutBatchImportResult(imported, failures)
+    }
+
+    override fun importLut(uri: Uri): LutAsset {
+        val resolver = app.contentResolver
+        val name = displayName(uri)
         require(name.endsWith(".cube", true)) { "Choose a .cube file" }
         val label = name.dropLast(5).replace(Regex("[^a-zA-Z0-9 ._-]"), "_").take(80).ifBlank { "Imported" }
         imports.mkdirs()
@@ -67,6 +95,10 @@ class GpuRenderEngine(context: Context) : RenderEngine {
 
     @Synchronized private fun load(lut: LutAsset): CubeLut {
         cached?.let { if (it.first == lut) return it.second }
+        BuiltInCinemaLuts.load(lut.path)?.let {
+            cached = lut to it
+            return it
+        }
         val stream = if (lut in bundled) app.assets.open(lut.path) else {
             require(lut in catalog())
             File(imports, lut.path).inputStream()
@@ -77,7 +109,15 @@ class GpuRenderEngine(context: Context) : RenderEngine {
     override fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray {
         if (!looks.bakeFor(ColorProfile.REC_709)) return bytes
         val cube = load(requireNotNull(looks.activeLut))
-        val orientation = ExifInterface(ByteArrayInputStream(bytes)).getAttribute(ExifInterface.TAG_ORIENTATION)
+        // Bitmap.compress removes camera metadata. Keep the original exposure and optical
+        // information, but never transplant an ungraded thumbnail or stale image offsets.
+        val original = ExifInterface(ByteArrayInputStream(bytes))
+        val tags = listOf(ExifInterface.TAG_ORIENTATION, ExifInterface.TAG_ISO_SPEED_RATINGS,
+            ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_FOCAL_LENGTH,
+            ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+            ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL)
+        val attributes = tags.mapNotNull { tag -> original.getAttribute(tag)?.let { tag to it } }
+        val orientation = original.getAttribute(ExifInterface.TAG_ORIENTATION)
         val options = BitmapFactory.Options().apply { inMutable = true }
         val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
         val temp = File.createTempFile("graded", ".jpg", app.cacheDir)
@@ -94,8 +134,8 @@ class GpuRenderEngine(context: Context) : RenderEngine {
                 bitmap.setPixels(pixels, 0, pixels.size, 0, row, pixels.size, 1)
             }
             temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, it)) }
-            if (orientation != null) ExifInterface(temp.absolutePath).apply {
-                setAttribute(ExifInterface.TAG_ORIENTATION, orientation)
+            if (attributes.isNotEmpty()) ExifInterface(temp.absolutePath).apply {
+                for ((tag, value) in attributes) setAttribute(tag, value)
                 saveAttributes()
             }
             Log.i(VERIFY, "JPEG LUT bake changedPixels=$changed orientation=$orientation")

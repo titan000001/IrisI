@@ -1,0 +1,6 @@
+<resources>
+    <style name="IrisLaunch" parent="IrisBlack">
+        <item name="android:windowSplashScreenBackground">#000000</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+    </style>
+</resources>

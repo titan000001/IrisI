@@ -41,11 +41,17 @@ internal fun LookPills(state: CameraState, send: (CameraIntent) -> Unit) {
     var sheet by remember(state.selectedKey, state.mode, idle) { mutableStateOf<Sheet?>(null) }
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (option != null) {
+        if (option != null && state.gpuAvailable) {
             Pill("Pipeline", option.pipeline.label(option.main10), idle, option.pipeline == VideoPipelineMode.RAW_ISP) {
                 sheet = Sheet.PIPELINE
             }
         }
+        val sound = state.activeLens?.video?.audio
+        val audio = state.video.settings?.audio
+        if (option != null && sound != null && sound.sources.isNotEmpty() && audio != null) {
+            AudioPill(sound, audio, idle, send)
+        }
+        if (!state.gpuAvailable) return@Row
         val name = state.activeLut?.name
         val badge = if (state.canBake() && state.lutBakeIn) "BAKE" else "PREVIEW"
         Pill("LUT", name ?: "LUT OFF", idle, name != null, badge.takeIf { name != null }) { sheet = Sheet.LUT }
@@ -85,7 +91,11 @@ private fun LutSheet(state: CameraState, send: (CameraIntent) -> Unit, dismiss: 
         BasicText("Import .cube", Modifier.fillMaxWidth().clickable(role = Role.Button) {
             dismiss()
             send(CameraIntent.PickLut)
-        }.padding(horizontal = 10.dp, vertical = 16.dp), style = TextStyle(color = Accent, fontSize = 15.sp))
+        }.padding(horizontal = 10.dp, vertical = 14.dp), style = TextStyle(color = Accent, fontSize = 15.sp))
+        BasicText("Import batch (.cube)", Modifier.fillMaxWidth().clickable(role = Role.Button) {
+            dismiss()
+            send(CameraIntent.PickLuts)
+        }.padding(horizontal = 10.dp, vertical = 14.dp), style = TextStyle(color = Accent, fontSize = 15.sp))
         if (state.activeLut != null) Group("Output") {
             val allowed = state.canBake()
             val baked = allowed && state.lutBakeIn

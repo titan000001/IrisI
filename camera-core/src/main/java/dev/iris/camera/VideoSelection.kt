@@ -21,7 +21,8 @@ internal fun VideoCapabilities.resolve(
         .thenBy { abs(it.fps.toLong() - fps) }
         .thenBy { if (old?.openGate == true) !it.openGate else !VideoCrop.wide(it.size) }
         .thenByDescending { it.size.area }
-        .thenBy { old != null && it.route != old.route })
+        .thenBy { old != null && it.route != old.route }
+        .thenBy { (it.route as? LensRoute.LogicalZoomRatio)?.ratio != 1f })
     val bps = (intent as? CameraIntent.SetVideoBitrate)?.bps ?: previous?.bitrate ?: 50_000_000
     val sound = audio.resolve(previous?.audio ?: AudioSettings(), intent) ?: return null
     return VideoSettings(option, bps.coerceIn(option.bitrateRange), sound)

@@ -22,6 +22,7 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation-core")
     implementation("androidx.compose.runtime:runtime:1.7.1")
     implementation("androidx.collection:collection-ktx:1.4.4")
     implementation("androidx.core:core-ktx:1.18.0")

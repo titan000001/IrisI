@@ -5,6 +5,10 @@ import android.view.Surface
 import java.nio.ByteBuffer
 
 data class LutAsset(val id: String, val name: String, val path: String)
+data class LutBatchImportResult(
+    val imported: List<LutAsset>,
+    val failures: List<String> = emptyList(),
+)
 data class LookSettings(
     val activeLut: LutAsset? = null,
     val lutBakeIn: Boolean = false,
@@ -64,6 +68,19 @@ interface RenderEngine {
     fun open(plan: RenderPlan): RenderSession
     fun catalog(): List<LutAsset>
     fun importLut(uri: Uri): LutAsset
+    fun importLuts(uris: List<Uri>): LutBatchImportResult {
+        val imported = mutableListOf<LutAsset>()
+        val failures = mutableListOf<String>()
+        for (uri in uris.distinct()) {
+            try {
+                imported += importLut(uri)
+            } catch (error: Exception) {
+                failures += error.message ?: "Invalid cube"
+            }
+        }
+        return LutBatchImportResult(imported, failures)
+    }
+    fun removeLut(asset: LutAsset)
     /** Re-encode only explicitly baked JPEGs. Preserve EXIF orientation. */
     fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray
 }
@@ -83,6 +100,9 @@ interface RenderSession : AutoCloseable {
     fun checkHealth()
     /** Gate encoder submissions only. Preview and metering continue. */
     fun beginRecording()
+    /** Drain old frame leases before replacing the producer. Preserve the encoder and its clock. */
+    fun changeInput(option: VideoOption, facing: Facing, deviceDegrees: Int, trackDegrees: Int, offsetNs: Long)
+    val lastEncodedNs: Long
     /** Wait for the render queue before signaling encoder EOS. */
     fun endRecording(): GpuTelemetry
 }

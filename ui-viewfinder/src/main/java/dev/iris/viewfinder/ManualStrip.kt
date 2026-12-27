@@ -25,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,8 +39,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-internal val Accent = Color(0xFFFFD165)
-private val Label = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+private val Label = ActionLabel
 
 private fun Float.short() = if (isFinite()) ((this * 100).roundToInt() / 100f).toString().removeSuffix(".0") else "—"
 internal fun Long.shutter() = when {
@@ -103,7 +101,10 @@ internal fun ManualStrip(
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             for (tab in tabs) {
-                Button(tab.name, tab == active, enabled = tab != Tab.EV || !controls.manualExposure) {
+                // The HUD reports the live preview. Show the intended shutter separately
+                // when a still will expose longer than the preview frame budget.
+                val label = if (tab == Tab.SS) shutterTab(controls.exposureTimeNs, capture?.exposureTimeNs) else tab.name
+                Button(label, tab == active, enabled = tab != Tab.EV || !controls.manualExposure) {
                     selected = if (active == tab) null else tab
                 }
             }
@@ -118,6 +119,10 @@ internal fun ManualStrip(
     }
 }
 
+internal fun shutterTab(requested: Long?, preview: Long?): String =
+    if (requested != null && preview != null && preview > 0 && requested > preview * 1.05)
+        "SS " + requested.shutter() else "SS"
+
 @Composable
 private fun Button(text: String, active: Boolean, enabled: Boolean = true, action: () -> Unit) {
     Box(
@@ -126,7 +131,7 @@ private fun Button(text: String, active: Boolean, enabled: Boolean = true, actio
         contentAlignment = Alignment.Center
     ) {
         BasicText(
-            text, Modifier.background(if (active) Accent else Color.Transparent, RoundedCornerShape(8.dp))
+            text, Modifier.oriented().background(if (active) Accent else Color.Transparent, RoundedCornerShape(8.dp))
                 .padding(horizontal = 9.dp, vertical = 7.dp),
             style = Label.copy(color = when {
                 !enabled -> Color.Gray
@@ -251,7 +256,8 @@ private fun Adjustment(
             BasicText(tab.name, Modifier.padding(horizontal = 10.dp), style = Label)
         }
         BasicText(display, Modifier.weight(1f).padding(horizontal = 6.dp),
-            style = Label.copy(color = Accent, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
+            style = Mono.copy(color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center))
         Button(if (tab == Tab.EV) "ZERO" else "AUTO", (!held && requested == null) ||
             (tab == Tab.EV && c.evSteps == 0)) { send(reset) }
     }

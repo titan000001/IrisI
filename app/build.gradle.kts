@@ -11,7 +11,7 @@ android {
         applicationId = "dev.iris.one"
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1"
+        versionName = "1.0"
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -23,6 +23,7 @@ android {
 dependencies {
     implementation(project(":camera-core"))
     implementation(project(":render-core"))
+    implementation(project(":stab-core"))
     implementation(project(":ui-viewfinder"))
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
