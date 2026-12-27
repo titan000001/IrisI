@@ -1,23 +1,77 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.2" android:pathData="M54,27 A27,27 0,1 1,54,81 A27,27 0,1 1,54,27 Z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer anodized lens barrel hairline -->
+    <path
+        android:pathData="M54,22.8 A31.2,31.2 0,1 1,54,85.2 A31.2,31.2 0,1 1,54,22.8 Z"
+        android:strokeColor="#3A3D45"
+        android:strokeWidth="0.7" />
+
+    <!-- Fine engraved barrel index ticks (12 o'clock reserved for brass dot) -->
+    <path
+        android:pathData="M82.40,54.00 L85.20,54.00 M79.37,68.65 L81.02,69.60 M68.65,79.37 L69.60,81.02 M54.00,82.40 L54.00,85.20 M39.35,79.37 L38.40,81.02 M28.63,68.65 L26.98,69.60 M25.60,54.00 L22.80,54.00 M28.63,39.35 L26.98,38.40 M39.35,28.63 L38.40,26.98 M68.65,28.63 L69.60,26.98 M79.37,39.35 L81.02,38.40"
+        android:strokeColor="#9A968C"
+        android:strokeWidth="0.85"
+        android:strokeLineCap="butt" />
+
+    <!-- Dark recessed aperture chamber -->
+    <path
+        android:pathData="M54,29.5 A24.5,24.5 0,1 1,54,78.5 A24.5,24.5 0,1 1,54,29.5 Z"
+        android:fillColor="#050506" />
+
+    <!-- Six interlocking curved optical iris blades -->
     <group android:pivotX="54" android:pivotY="54" android:rotation="0">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#262930" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.58" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="60">
-        <path android:strokeWidth="3.2" android:strokeColor="#BBC4CE" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#1A1C21" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.45" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="120">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#2B2F37" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.62" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="180">
-        <path android:strokeWidth="3.2" android:strokeColor="#BBC4CE" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#1C1E23" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.48" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="240">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#23262C" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.54" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="300">
-        <path android:strokeWidth="3.2" android:strokeColor="#BBC4CE" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:fillColor="#17191E" android:pathData="M51.89,29.89 A24.2,24.2 0 0 1 73.82,40.12 Q71.47,49.65 63.56,54.84 A9.6,9.6 0 0 0 59.51,46.14 Q61.67,38.27 51.89,29.89 Z" />
+        <path android:strokeColor="#EAE6DC" android:strokeAlpha="0.42" android:strokeWidth="0.7" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
-    <path android:strokeColor="#8CE6DB" android:strokeWidth="3" android:pathData="M54,23 L54,31 M51,51 L55,49 L55,60" />
+
+    <!-- Pure void pupil + delicate brass inner ring -->
+    <path
+        android:pathData="M54,44.4 A9.6,9.6 0,1 1,54,63.6 A9.6,9.6 0,1 1,54,44.4 Z"
+        android:fillColor="#030304"
+        android:strokeColor="#E2A84B"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="0.85" />
+
+    <!-- Subtle optical element reflection arc inside pupil -->
+    <path
+        android:pathData="M48.5,50.8 A6.6,6.6 0 0 1 56.2,47.8"
+        android:strokeColor="#EAE6DC"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="0.9"
+        android:strokeLineCap="round" />
+
+    <!-- Machined bone primary chamfer ring -->
+    <path
+        android:pathData="M54,29.5 A24.5,24.5 0,1 1,54,78.5 A24.5,24.5 0,1 1,54,29.5 Z"
+        android:strokeColor="#EAE6DC"
+        android:strokeWidth="1.5" />
+
+    <!-- Signature 12 o'clock brass-tungsten index mark -->
+    <path
+        android:pathData="M54,20.8 A2.0,2.0 0,1 1,54,24.8 A2.0,2.0 0,1 1,54,20.8 Z"
+        android:fillColor="#E2A84B" />
 </vector>

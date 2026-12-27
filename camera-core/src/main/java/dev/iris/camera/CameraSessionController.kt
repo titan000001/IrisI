@@ -239,6 +239,12 @@ internal class ManualRequests(
             if (lens.supportsEv) set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, controls.evSteps)
         }
         if (lens.supportsAeLock) set(CaptureRequest.CONTROL_AE_LOCK, controls.aeLocked)
+        if (lens.flashAvailable) {
+            set(
+                CaptureRequest.FLASH_MODE,
+                if (controls.torchEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
+            )
+        }
 
         // An AE-only tap during AF lock must leave the active focus mode and region alone.
         if (!controls.afLocked) focusPoint = controls.meteringPoint?.takeIf { controls.hasFocusTap() }

@@ -1,23 +1,43 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.2" android:pathData="M54,27 A27,27 0,1 1,54,81 A27,27 0,1 1,54,27 Z" />
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer ring -->
+    <path
+        android:pathData="M54,29.5 A24.5,24.5 0,1 1,54,78.5 A24.5,24.5 0,1 1,54,29.5 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.0" />
+
+    <!-- Six interlocking curved iris blade seams -->
     <group android:pivotX="54" android:pivotY="54" android:rotation="0">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="60">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="120">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="180">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="240">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
     <group android:pivotX="54" android:pivotY="54" android:rotation="300">
-        <path android:strokeWidth="3.2" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:pathData="M47.65,43 L73.9,43" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M51.89,29.89 Q61.67,38.27 59.51,46.14" />
     </group>
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:pathData="M54,23 L54,31 M51,51 L55,49 L55,60" />
+
+    <!-- Inner pupil ring -->
+    <path
+        android:pathData="M54,44.4 A9.6,9.6 0,1 1,54,63.6 A9.6,9.6 0,1 1,54,44.4 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.5" />
+
+    <!-- Top index dot -->
+    <path
+        android:pathData="M54,20.6 A2.2,2.2 0,1 1,54,25.0 A2.2,2.2 0,1 1,54,20.6 Z"
+        android:fillColor="#FFFFFF" />
 </vector>

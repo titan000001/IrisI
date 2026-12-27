@@ -19,9 +19,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -53,8 +57,8 @@ import androidx.compose.ui.unit.toSize
 import dev.iris.camera.CameraIntent
 import dev.iris.camera.MediaLibraryItem
 import dev.iris.camera.MediaPreviewLoader
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import java.util.Locale
 
 internal fun reviewBadge(name: String, type: String, video: Boolean, depth: Int?) = when {
     video -> if (depth == 10) "10-BIT" else "VID"
@@ -90,26 +94,39 @@ private fun preview(item: MediaLibraryItem, loader: MediaPreviewLoader, edge: In
 
 @Composable
 internal fun ReviewButton(item: MediaLibraryItem, loader: MediaPreviewLoader, error: String?, send: (CameraIntent) -> Unit) {
-    // Bind the dialog and its deletion confirmation to the same URI. It closes on removal or replacement.
     var open by remember(item.uri) { mutableStateOf(false) }
     val edge = with(LocalDensity.current) { 72.dp.roundToPx() }
     val image = preview(item, loader, edge)
     val badge = reviewBadge(item.displayName, item.mimeType, item.isVideo, item.bitDepth)
-    val shape = RoundedCornerShape(14.dp)
-    Box(Modifier.size(56.dp).clip(shape).border(1.dp, Divider, shape)
-        .semantics { contentDescription = "Quick review"; stateDescription = item.displayName }
-        .clickable(role = Role.Button) {
-            open = true
-            send(CameraIntent.RefreshLatestMedia)
-        }, contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier
+            .size(50.dp)
+            .background(Bench.Raised, SharpShape)
+            .border(0.75.dp, Bench.HairlineStrong, SharpShape)
+            .semantics { contentDescription = "Quick review"; stateDescription = item.displayName }
+            .clickable(role = Role.Button) {
+                open = true
+                send(CameraIntent.RefreshLatestMedia)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
         val bitmap = image.bitmap
-        if (bitmap != null) Image(remember(bitmap) { bitmap.asImageBitmap() }, null,
-            Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else if (!image.loading) BasicText("View", Modifier.oriented(), style = ActionLabel)
-        if (badge != null) BasicText(badge,
-            Modifier.align(Alignment.BottomCenter).background(Color(0xCC000000), RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 1.dp),
-            style = Mono.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold, lineHeight = 12.sp))
+        if (bitmap != null) {
+            Image(remember(bitmap) { bitmap.asImageBitmap() }, null, Modifier.fillMaxSize().orientedIcon(), contentScale = ContentScale.Crop)
+        } else if (!image.loading) {
+            Text("VIEW", Modifier.orientedIcon(), style = MaterialTheme.typography.labelSmall.copy(color = Bench.Bone))
+        }
+        if (badge != null) {
+            Text(
+                badge,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xD8000000))
+                    .padding(vertical = 1.dp),
+                style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, fontSize = 7.5.sp, lineHeight = 10.sp),
+            )
+        }
     }
     if (open) QuickReviewSheet(item, loader, error, send) { open = false }
 }
@@ -121,7 +138,6 @@ private fun QuickReviewSheet(
     var confirm by remember(item.uri) { mutableStateOf(false) }
     CameraSheet("Quick Review", dismiss, fullScreen = true) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds(), contentAlignment = Alignment.Center) {
-            // Keep the image and current zoom when a confirmation row appears or the sheet rotates.
             val edge = remember(item.uri) { maxOf(constraints.maxHeight, constraints.maxWidth) }
             val image = preview(item, loader, edge)
             val bitmap = image.bitmap
@@ -132,37 +148,54 @@ private fun QuickReviewSheet(
                         "dimensions=${item.dimensions} bytes=${item.sizeBytes} summary=${item.summary} " +
                         "preview=${bitmap.width}x${bitmap.height}")
                 }
-            } else BasicText(if (image.loading) "Loading preview…" else "Preview unavailable",
-                style = ActionLabel.copy(color = Secondary))
+            } else {
+                Text(
+                    if (image.loading) "LOADING PREVIEW…" else "PREVIEW UNAVAILABLE",
+                    style = MaterialTheme.typography.labelSmall.copy(color = Bench.InkMuted),
+                )
+            }
         }
-        Column(Modifier.fillMaxWidth().weight(.35f, fill = false).verticalScroll(rememberScrollState())
-            .padding(vertical = 12.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            BasicText(item.displayName, style = Mono.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp))
+        Hairline(modifier = Modifier.padding(top = 8.dp))
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 10.dp, horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(item.displayName, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, color = Bench.Bone))
             val format = listOfNotNull(item.dimensions?.let { "${it.width}×${it.height}" },
                 item.sizeBytes.fileSize(), item.mimeType.takeIf { it.isNotBlank() }).joinToString(" · ")
-            if (format.isNotBlank()) BasicText(format, style = Mono.copy(color = Accent))
-            item.summary?.let { BasicText(it, style = Mono.copy(color = Secondary)) }
-            error?.let { BasicText(it, style = Mono.copy(color = Alert)) }
+            if (format.isNotBlank()) Text(format, style = MaterialTheme.typography.bodySmall.copy(color = Bench.Brass))
+            item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted)) }
+            error?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion)) }
         }
-        if (confirm) BasicText("Delete this file from the device?", style = ActionLabel)
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (confirm) {
+            Text("Delete this file from the device?", Modifier.padding(bottom = 8.dp),
+                style = MaterialTheme.typography.bodyMedium.copy(color = Bench.Bone))
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (confirm) {
-                SheetAction("Cancel", color = Color.White) { confirm = false }
-                SheetAction("Delete", color = Alert, description = "Confirm delete file") {
+                IrisActionButton("Cancel", primary = false) { confirm = false }
+                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, destructive = true, description = "Confirm delete file") {
                     confirm = false
                     send(CameraIntent.DeleteMedia(item.uri))
                 }
             } else {
-                SheetAction(if (item.isVideo) "Play" else "Open in Gallery") { send(CameraIntent.OpenMedia(item.uri)) }
-                SheetAction("Share", color = Color.White) { send(CameraIntent.ShareMedia(item.uri)) }
-                SheetAction("Delete", color = Alert) { confirm = true }
+                IrisActionButton(
+                    label = if (item.isVideo) "Play" else "Open",
+                    icon = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.OpenInNew,
+                    primary = true,
+                    description = if (item.isVideo) "Play" else "Open in Gallery",
+                ) { send(CameraIntent.OpenMedia(item.uri)) }
+                IrisActionButton("Share", Icons.Rounded.Share, primary = false) { send(CameraIntent.ShareMedia(item.uri)) }
+                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, destructive = true) { confirm = true }
             }
         }
     }
 }
 
-/** Keep the image point under the pinch centroid fixed. Clamp against the fitted image, excluding letterbox bars. */
 internal data class ReviewTransform(val zoom: Float = 1f, val offset: Offset = Offset.Zero) {
     fun change(view: Size, photo: Size, centroid: Offset, pan: Offset, factor: Float): ReviewTransform {
         if (view.isEmpty() || photo.isEmpty() || !factor.isFinite()) return this
@@ -173,7 +206,6 @@ internal data class ReviewTransform(val zoom: Float = 1f, val offset: Offset = O
         val limitY = ((photo.height * scale - view.height) / 2f).coerceAtLeast(0f)
         val pivot = centroid - Offset(view.width / 2f, view.height / 2f)
         val moved = pivot + (offset - pivot) * (next / zoom) + pan
-        // Packed offsets distinguish -0f from 0f. Keep a locked axis exactly centered when dragging either way.
         fun clamp(distance: Float, limit: Float) = if (limit == 0f) 0f else distance.coerceIn(-limit, limit)
         return ReviewTransform(next, Offset(clamp(moved.x, limitX), clamp(moved.y, limitY)))
     }
@@ -198,15 +230,19 @@ private fun ReviewImage(bitmap: Bitmap, description: String, zoomable: Boolean) 
     }.pointerInput(bitmap) {
         detectTapGestures(onDoubleTap = { tap ->
             transform = if (transform.zoom > 1f) ReviewTransform()
-                else transform.change(size.toSize(), photo, tap, Offset.Zero, 2f)
+            else transform.change(size.toSize(), photo, tap, Offset.Zero, 2f)
             Log.i("CAM_VERIFY", "QuickReviewSheet double tap zoom=${transform.zoom}")
         })
     }
-    Image(remember(bitmap) { bitmap.asImageBitmap() }, description, Modifier.fillMaxSize().then(gestures)
-        .graphicsLayer {
+    Image(
+        remember(bitmap) { bitmap.asImageBitmap() },
+        description,
+        Modifier.fillMaxSize().then(gestures).graphicsLayer {
             scaleX = transform.zoom
             scaleY = transform.zoom
             translationX = transform.offset.x
             translationY = transform.offset.y
-        }, contentScale = ContentScale.Fit)
+        },
+        contentScale = ContentScale.Fit,
+    )
 }

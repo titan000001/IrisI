@@ -78,6 +78,7 @@ data class LensCapabilities(
     val zoomRatioRange: ClosedFloatingPointRange<Float>?,
     val manual: ManualCapabilities = ManualCapabilities(),
     val jpegSupported: Boolean = false,
+    val flashAvailable: Boolean = false,
     val video: VideoCapabilities = VideoCapabilities(),
     val lightPaintSizes: Map<LensRoute, Dimensions> = emptyMap(),
     val timelapseOptions: List<VideoOption> = emptyList(),
@@ -159,6 +160,7 @@ data class LensCapabilityMap(
                     routes = routes,
                     rawSensorSupported = camera.rawSensorSupported,
                     jpegSupported = camera.jpegSupported,
+                    flashAvailable = camera.flashAvailable,
                     dynamicRangeProfiles = camera.dynamicRangeProfiles,
                     sensorSizeMm = camera.sensorSizeMm,
                     zoomRatioRange = owner?.zoomRatioRange ?: camera.zoomRatioRange,
@@ -196,6 +198,7 @@ internal data class CameraInfo(
     val zoomRatioRange: ClosedFloatingPointRange<Float>? = null,
     val manual: ManualCapabilities = ManualCapabilities(),
     val jpegSupported: Boolean = false,
+    val flashAvailable: Boolean = false,
 ) {
     // A preview budget only. Every candidate must come from the stream configuration map.
     val preview = sizes.filter { it.width > 0 && it.height > 0 }.distinct().sortedWith(

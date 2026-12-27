@@ -89,6 +89,7 @@ sealed interface CameraIntent {
     data class SetEv(val steps: Int) : Control
     /** Omit either flag to leave that lock unchanged. */
     data class SetLocks(val aeLocked: Boolean? = null, val afLocked: Boolean? = null) : Control
+    data class SetTorch(val enabled: Boolean) : Control
     data class TapToFocus(val point: MeteringPoint) : Control
 }
 
@@ -113,6 +114,7 @@ data class ManualControls(
     val aeLocked: Boolean = false,
     val afLocked: Boolean = false,
     val meteringPoint: MeteringPoint? = null,
+    val torchEnabled: Boolean = false,
 ) {
     val manualExposure get() = iso != null || exposureTimeNs != null
 }

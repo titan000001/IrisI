@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,13 +30,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -97,7 +100,6 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
     var deleting by remember { mutableStateOf<CameraPreset?>(null) }
     var pending by remember { mutableStateOf<CameraIntent.Preset?>(null) }
     val available = !state.presetBusy && !state.busy && pending == null
-    // The store may publish busy and success before the next composition. Check the actual result.
     LaunchedEffect(presets, pending, state.presetBusy, state.presetError) {
         val action = pending ?: return@LaunchedEffect
         if (state.presetBusy) return@LaunchedEffect
@@ -123,51 +125,73 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
         val remove = deleting
         val dialogFocus = LocalFocusManager.current
         if (remove != null) {
-            BasicText("Delete “${remove.name}”?", Modifier.fillMaxWidth().padding(10.dp),
-                style = ActionLabel.copy(textAlign = TextAlign.Start, fontSize = 16.sp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                SheetAction("Cancel", available, Secondary) { deleting = null }
-                SheetAction("Delete", available, Alert, "Confirm delete preset") {
+            Text("Delete “${remove.name}”?", Modifier.fillMaxWidth().padding(10.dp),
+                style = MaterialTheme.typography.titleMedium.copy(color = Bench.Bone, textAlign = TextAlign.Start))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                IrisActionButton("Cancel", enabled = available, primary = false) { deleting = null }
+                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, available, destructive = true, description = "Confirm delete preset") {
                     submit(CameraIntent.DeletePreset(remove.id))
                 }
             }
         } else {
-            PresetNameEditor(edit, presets, available,
+            PresetNameEditor(
+                edit, presets, available,
                 cancel = { dialogFocus.clearFocus(); editing = null },
                 save = { name ->
                     dialogFocus.clearFocus()
                     submit(if (edit == null) CameraIntent.SaveCurrentAsPreset(name) else CameraIntent.RenamePreset(edit.id, name))
-                })
+                },
+            )
         }
-        state.presetError?.let { BasicText(it, Modifier.padding(8.dp), style = Mono.copy(color = Alert)) }
+        state.presetError?.let {
+            Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion))
+        }
         if (remove == null && edit == null) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
                 for (starter in listOf(false, true)) {
                     val items = presets.filter { it.isStarter == starter }
                     if (items.isEmpty()) continue
-                    BasicText(if (starter) "STARTERS" else "MY PRESETS", Modifier.padding(start = 8.dp, top = 14.dp),
-                        style = Mono.copy(color = Accent, fontSize = 11.sp))
-                    items.forEach { preset -> key(preset.id) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).semantics { contentDescription = preset.name }
-                                .clickable(available, role = Role.Button, onClickLabel = "Apply preset") {
-                                    dismiss()
-                                    send(CameraIntent.ApplyPreset(preset.id))
-                                }.sizeIn(minHeight = 56.dp).padding(8.dp), verticalArrangement = Arrangement.Center) {
-                                BasicText(preset.name, style = ActionLabel.copy(fontSize = 15.sp, textAlign = TextAlign.Start),
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                BasicText(preset.summary(), style = Mono.copy(color = Secondary, fontSize = 11.sp),
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (!starter) {
-                                SheetAction("Rename", available, Color.White, "Rename ${preset.name}") { editing = preset }
-                                SheetAction("Delete", available, Alert, "Delete ${preset.name}") {
-                                    dialogFocus.clearFocus()
-                                    deleting = preset
+                    Text(
+                        if (starter) "STARTERS" else "SAVED",
+                        modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, letterSpacing = 1.6.sp),
+                    )
+                    Hairline(color = Bench.HairlineStrong)
+                    items.forEach { preset ->
+                        key(preset.id) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(
+                                    Modifier.weight(1f).semantics { contentDescription = preset.name }
+                                        .clickable(available, role = Role.Button, onClickLabel = "Apply preset") {
+                                            dismiss()
+                                            send(CameraIntent.ApplyPreset(preset.id))
+                                        }.sizeIn(minHeight = 56.dp).padding(horizontal = 4.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(
+                                        preset.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(color = Bench.Bone, fontWeight = FontWeight.Medium),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        preset.summary(),
+                                        style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted, fontSize = 10.5.sp),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (!starter) {
+                                    IrisIconButton(Icons.Rounded.Edit, "Rename ${preset.name}", enabled = available) { editing = preset }
+                                    IrisIconButton(Icons.Rounded.DeleteOutline, "Delete ${preset.name}", enabled = available, tint = Bench.Vermilion) {
+                                        dialogFocus.clearFocus()
+                                        deleting = preset
+                                    }
                                 }
                             }
+                            Hairline(color = Bench.Hairline.copy(alpha = 0.7f))
                         }
-                    } }
+                    }
                 }
             }
         }
@@ -187,24 +211,48 @@ private fun PresetNameEditor(
     val name = field.text.trim()
     val error = presetNameError(field.text, presets, editing?.id)
     val valid = available && error == null && name != editing?.name
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        BasicTextField(field, { field = it }, Modifier.weight(1f).focusRequester(focus)
-            .semantics { contentDescription = "Preset name" }
-            .border(1.dp, Divider, RoundedCornerShape(12.dp)).sizeIn(minHeight = 48.dp).padding(horizontal = 12.dp),
-            enabled = available, singleLine = true, textStyle = Mono.copy(fontSize = 14.sp), cursorBrush = SolidColor(Accent),
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicTextField(
+            value = field,
+            onValueChange = { field = it },
+            modifier = Modifier.weight(1f).focusRequester(focus)
+                .semantics { contentDescription = "Preset name" }
+                .border(0.75.dp, Bench.HairlineStrong, SharpShape)
+                .sizeIn(minHeight = 44.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            enabled = available,
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = Bench.Bone, fontSize = 13.sp),
+            cursorBrush = SolidColor(Bench.Brass),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (valid) save(name) }),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (field.text.isEmpty()) BasicText(if (editing == null) "Name current setup" else "Preset name",
-                        style = Mono.copy(color = Secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (field.text.isEmpty()) {
+                        Text(
+                            if (editing == null) "Name current setup" else "Preset name",
+                            style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     inner()
                 }
-            })
-        if (editing != null) SheetAction("Cancel", available, Secondary, action = cancel)
-        SheetAction(if (editing == null) "Save" else "Rename", valid,
-            description = if (editing == null) "Save preset" else "Confirm rename preset") { save(name) }
+            },
+        )
+        if (editing != null) IrisActionButton("Cancel", enabled = available, primary = false, onClick = cancel)
+        IrisActionButton(
+            label = if (editing == null) "Save" else "Rename",
+            enabled = valid,
+            primary = true,
+            description = if (editing == null) "Save preset" else "Confirm rename preset",
+        ) { save(name) }
     }
-    if (field.text.isNotEmpty() && error != null) BasicText(error, Modifier.fillMaxWidth().padding(6.dp),
-        style = Mono.copy(color = Alert))
+    if (field.text.isNotEmpty() && error != null) {
+        Text(error, Modifier.fillMaxWidth().padding(4.dp), style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion))
+    }
 }

@@ -1,20 +1,16 @@
 package dev.iris.viewfinder
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,9 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -52,7 +46,6 @@ internal fun LensCapabilities.supportsMode(mode: CameraMode, gpu: Boolean) = whe
     CameraMode.LIGHT_PAINT -> gpu && lightPaintSizes.isNotEmpty()
 }
 
-private val Text = Mono.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
 private enum class Setting(val label: String) {
     INTERVAL("Interval"), FPS("Output fps"), PROFILE("Timelapse profile"), BITRATE("Timelapse bitrate")
 }
@@ -73,16 +66,32 @@ internal fun BitratePicker(option: VideoOption, current: Int, choose: (Int) -> U
     val range = option.bitrateRange
     var value by remember(current) { mutableStateOf(current.mbps().substringBefore(' ')) }
     val parsed = value.toBitrate(range)
-    BasicText("${range.first.mbps()} – ${range.last.mbps()}", Modifier.padding(horizontal = 10.dp),
-        style = Text.copy(color = Color.LightGray))
-    Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        BasicTextField(value, { if (it.length <= 11) value = it },
-            Modifier.weight(1f).semantics { contentDescription = "Custom Mbps" }
-                .border(1.dp, if (parsed != null) Color.Gray else Color.Red, RoundedCornerShape(8.dp)).padding(12.dp),
-            textStyle = Text, singleLine = true, cursorBrush = SolidColor(Accent),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-        Pill("Apply bitrate", "Apply", parsed != null, parsed != null) { parsed?.let(choose) }
+    Text(
+        "${range.first.mbps()} – ${range.last.mbps()}",
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = { if (it.length <= 11) value = it },
+            modifier = Modifier
+                .weight(1f)
+                .semantics { contentDescription = "Custom Mbps" }
+                .border(0.75.dp, if (parsed != null) Bench.HairlineStrong else Bench.Vermilion, SharpShape)
+                .padding(12.dp),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = Bench.Bone, fontSize = 13.sp),
+            singleLine = true,
+            cursorBrush = SolidColor(Bench.Brass),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+        IrisActionButton("Apply", enabled = parsed != null, primary = true, description = "Apply bitrate") {
+            parsed?.let(choose)
+        }
     }
     option.bitratePresets.forEach { rate -> Choice(rate.mbps(), rate == current) { choose(rate) } }
 }
@@ -98,13 +107,17 @@ private fun TimelapseSettings(options: List<VideoOption>, settings: CreativeStat
     val interval = settings.timelapseIntervalMs
     val idle = !settings.busy
     var picker by remember(options, idle) { mutableStateOf<Setting?>(null) }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Pill(Setting.INTERVAL.label, "${interval / 1000} s", idle) { picker = Setting.INTERVAL }
-        Pill(Setting.FPS.label, "$fps fps", idle && availableRates.size > 1) { picker = Setting.FPS }
-        Pill(Setting.PROFILE.label, profile.label, idle && profiles.size > 1,
-            profile == TimelapseProfile.LOG_10BIT) { picker = Setting.PROFILE }
-        if (option != null) Pill(Setting.BITRATE.label, settings.timelapseBitrate.mbps(),
-            idle && option.bitrateRange.first < option.bitrateRange.last) { picker = Setting.BITRATE }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        IrisPillButton(Setting.INTERVAL.label, "${interval / 1000}S", idle) { picker = Setting.INTERVAL }
+        IrisPillButton(Setting.FPS.label, "${fps}P", idle && availableRates.size > 1) { picker = Setting.FPS }
+        IrisPillButton(Setting.PROFILE.label, profile.label, idle && profiles.size > 1, profile == TimelapseProfile.LOG_10BIT) {
+            picker = Setting.PROFILE
+        }
+        if (option != null) {
+            IrisPillButton(Setting.BITRATE.label, settings.timelapseBitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
+                picker = Setting.BITRATE
+            }
+        }
     }
     val setting = picker ?: return
     PickerDialog(setting.label, { picker = null }) {
@@ -130,21 +143,16 @@ private fun TimelapseSettings(options: List<VideoOption>, settings: CreativeStat
 }
 
 @Composable
-private fun Action(label: String, description: String, enabled: Boolean, primary: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(50)
-    val fill = if (primary && enabled) Accent else Color(0xFF242424)
-    val ink = if (!enabled) Color.Gray else if (primary) Color.Black else Color.White
-    Box(Modifier.semantics { contentDescription = description }.clickable(enabled, role = Role.Button, onClick = onClick)
-        .sizeIn(minWidth = 74.dp, minHeight = 52.dp), contentAlignment = Alignment.Center) {
-        BasicText(label, Modifier.oriented().background(fill, shape).padding(horizontal = 18.dp, vertical = 11.dp),
-            style = Text.copy(color = ink, fontWeight = FontWeight.SemiBold))
-    }
-}
-
-@Composable
 internal fun StartCreative(mode: CameraMode, ready: Boolean, send: (CameraIntent) -> Unit) {
-    if (mode == CameraMode.TIMELAPSE) Action("Start", "Start timelapse", ready, true) { send(CameraIntent.StartTimelapse) }
-    else Action("Start", "Start light painting", ready, true) { send(CameraIntent.StartLightPaint) }
+    if (mode == CameraMode.TIMELAPSE) {
+        IrisActionButton("Start", enabled = ready, primary = true, description = "Start timelapse") {
+            send(CameraIntent.StartTimelapse)
+        }
+    } else {
+        IrisActionButton("Start", enabled = ready, primary = true, description = "Start light painting") {
+            send(CameraIntent.StartLightPaint)
+        }
+    }
 }
 
 @Composable
@@ -153,42 +161,57 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
     val settings = state.creative
     val phase = settings.phase
     val timelapse = state.mode == CameraMode.TIMELAPSE
-    if (timelapse) TimelapseSettings(lens.timelapseOptions, settings, send)
-    else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (blend in LightPaintBlendMode.entries) {
-            val name = if (blend == LightPaintBlendMode.LIGHTEN) "Lighten" else "Additive"
-            Pill(name, name, !settings.busy, blend == settings.lightPaintBlendMode) {
-                send(CameraIntent.SetLightPaintBlend(blend))
+    if (timelapse) {
+        TimelapseSettings(lens.timelapseOptions, settings, send)
+    } else {
+        IrisSegmentedTrack {
+            for (blend in LightPaintBlendMode.entries) {
+                val name = if (blend == LightPaintBlendMode.LIGHTEN) "Lighten" else "Additive"
+                IrisSegmentItem(name, blend == settings.lightPaintBlendMode, enabled = !settings.busy, compact = true) {
+                    send(CameraIntent.SetLightPaintBlend(blend))
+                }
             }
         }
     }
     val seconds = settings.elapsedMs / 1000L
     val clock = String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     val status = when (phase) {
-        CreativePhase.LOCKING -> "Locking AE and WB…"
-        CreativePhase.SAVING -> "Saving…"
-        CreativePhase.PAUSED -> "Paused"
+        CreativePhase.LOCKING -> "LOCKING AE/WB"
+        CreativePhase.SAVING -> "SAVING"
+        CreativePhase.PAUSED -> "PAUSED"
         else -> null
     }
-    BasicText(listOfNotNull(status, "${settings.frames} frames", clock).joinToString("  ·  "),
-        Modifier.padding(vertical = 6.dp), style = Text.copy(color = if (settings.busy) Accent else Color.LightGray))
+    Text(
+        text = listOfNotNull(status, "${settings.frames} F", clock).joinToString("  ·  "),
+        modifier = Modifier.padding(vertical = 6.dp),
+        style = MaterialTheme.typography.bodySmall.copy(
+            color = if (settings.busy) Bench.Brass else Bench.InkMuted,
+            fontWeight = FontWeight.Medium,
+        ),
+    )
     if (!settings.busy) return
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         val active = phase == CreativePhase.ACTIVE
         val paused = phase == CreativePhase.PAUSED
         if (timelapse) {
-            Action("Stop", "Stop timelapse", active && settings.frames > 0, true) {
+            IrisActionButton("Stop", enabled = active && settings.frames > 0, primary = true, description = "Stop timelapse") {
                 send(CameraIntent.StopTimelapse)
             }
         } else {
-            if (active) Action("Pause", "Pause light painting", settings.frames > 0, false) {
+            if (active) IrisActionButton("Pause", enabled = settings.frames > 0, primary = false, description = "Pause light painting") {
                 send(CameraIntent.PauseLightPaint)
-            } else Action("Resume", "Resume light painting", paused, false) { send(CameraIntent.StartLightPaint) }
-            Action("Save", "Save light painting", (active || paused) && settings.frames > 0, true) {
+            } else IrisActionButton("Resume", enabled = paused, primary = false, description = "Resume light painting") {
+                send(CameraIntent.StartLightPaint)
+            }
+            IrisActionButton("Save", enabled = (active || paused) && settings.frames > 0, primary = true, description = "Save light painting") {
                 send(CameraIntent.StopAndSaveLightPaint)
             }
-            Action("Reset", "Reset light painting", active || paused, false) { send(CameraIntent.ResetLightPaint) }
+            IrisActionButton("Reset", enabled = active || paused, primary = false, description = "Reset light painting") {
+                send(CameraIntent.ResetLightPaint)
+            }
         }
     }
 }

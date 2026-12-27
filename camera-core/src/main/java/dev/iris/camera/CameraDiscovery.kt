@@ -67,6 +67,7 @@ class CameraDiscovery(private val manager: CameraManager, private val audioManag
                 ?.let { Dimensions(it.width(), it.height()) },
             rawSensorSupported = raw,
             jpegSupported = !streams?.getOutputSizes(ImageFormat.JPEG).isNullOrEmpty(),
+            flashAvailable = chars[Keys.FLASH_INFO_AVAILABLE] == true,
             dynamicRangeProfiles = profiles,
             sensorSizeMm = chars[Keys.SENSOR_INFO_PHYSICAL_SIZE]?.takeIf { it.width > 0 && it.height > 0 }
                 ?.let { SensorSizeMm(it.width, it.height) },

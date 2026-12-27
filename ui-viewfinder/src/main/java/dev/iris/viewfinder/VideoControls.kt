@@ -1,9 +1,14 @@
 package dev.iris.viewfinder
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,15 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,14 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iris.camera.AudioCapabilities
@@ -52,12 +52,6 @@ import dev.iris.camera.VideoStatus
 import java.math.BigDecimal
 import java.util.Locale
 
-private val PillShape = RoundedCornerShape(50)
-private val Panel = Color(0xFF202020)
-private val Red = Color(0xFFFF4848)
-private val Label = ActionLabel.copy(fontSize = 12.sp,
-    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
-
 private fun Dimensions.label() = "${width}×$height"
 internal fun Int.mbps() = "${BigDecimal.valueOf(toLong(), 6).stripTrailingZeros().toPlainString()} Mbps"
 private fun Int.khz() = "${(this / 1000f).toString().removeSuffix(".0")} kHz"
@@ -68,46 +62,44 @@ private fun ColorProfile.label() = when (this) {
     ColorProfile.LOG -> "S-Log3"
 }
 
+private fun CameraMode.shortLabel() = when (this) {
+    CameraMode.PHOTO -> "PHOTO"
+    CameraMode.VIDEO -> "VIDEO"
+    CameraMode.TIMELAPSE -> "LAPSE"
+    CameraMode.LIGHT_PAINT -> "PAINT"
+}
+
 @Composable
 internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, enabled: Boolean, send: (CameraIntent) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         for (choice in choices) {
             val active = mode == choice
-            Box(Modifier.semantics { contentDescription = choice.name }
-                .selectable(active, enabled = enabled, role = Role.RadioButton) {
-                    if (!active) send(CameraIntent.SetMode(choice))
-                }.sizeIn(minWidth = 60.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                BasicText(choice.name.replace('_', ' '), Modifier.oriented().background(if (active) Accent else Color.Transparent, PillShape)
-                    .padding(horizontal = 9.dp, vertical = 7.dp),
-                    style = Label.copy(color = if (active) Color.Black else Color.LightGray))
-            }
+            IrisSegmentItem(
+                label = choice.shortLabel(),
+                selected = active,
+                enabled = enabled,
+                description = choice.name,
+                compact = true,
+                minWidthDp = 62,
+            ) { if (!active) send(CameraIntent.SetMode(choice)) }
         }
     }
 }
 
 @Composable
 internal fun Pill(
-    title: String, value: String, enabled: Boolean, highlight: Boolean = false,
-    badge: String? = null, open: () -> Unit,
+    title: String,
+    value: String,
+    enabled: Boolean,
+    highlight: Boolean = false,
+    badge: String? = null,
+    open: () -> Unit,
 ) {
-    Box(Modifier.semantics { contentDescription = title; stateDescription = listOfNotNull(value, badge).joinToString(" · ") }
-        .clickable(enabled, role = Role.Button, onClick = open)
-        .sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.oriented().background(Color.Black, PillShape)
-            .border(1.dp, if (highlight) Accent else Color.DarkGray, PillShape)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            BasicText(value, if (badge != null) Modifier.widthIn(max = 132.dp) else Modifier,
-                maxLines = if (badge == null) 2 else 1, overflow = TextOverflow.Ellipsis,
-                style = Mono.copy(textAlign = TextAlign.Center, color = when {
-                    highlight -> Accent
-                    enabled -> Color.White
-                    else -> Color.LightGray
-                }))
-            if (badge != null) BasicText(badge, Modifier.background(Accent, RoundedCornerShape(4.dp))
-                .padding(horizontal = 4.dp, vertical = 2.dp), style = Label.copy(color = Color.Black, fontSize = 10.sp))
-        }
-    }
+    IrisPillButton(title = title, value = value, enabled = enabled, highlight = highlight, badge = badge, onClick = open)
 }
 
 private enum class Picker(val title: String) {
@@ -127,27 +119,32 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
     }
     val rates = remember(combinations) { combinations.map { it.second }.distinct().sorted() }
     val profiles = remember(combinations) { combinations.map { it.first }.distinct() }
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        val gate = if (option.openGate) "OPEN GATE\n" else ""
-        Pill(Picker.SIZE.title, gate + option.size.label(), idle && sizes.size > 1, option.openGate) {
+    Row(
+        modifier = Modifier.fillMaxWidth().background(Bench.Deck).horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        val gate = if (option.openGate) "OG " else ""
+        IrisPillButton(Picker.SIZE.title, gate + option.size.label(), idle && sizes.size > 1, option.openGate) {
             picker = Picker.SIZE
         }
-        Pill(Picker.FPS.title, "${option.fps} fps", idle && rates.size > 1) { picker = Picker.FPS }
-        Pill(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
+        IrisPillButton(Picker.FPS.title, "${option.fps}P", idle && rates.size > 1) { picker = Picker.FPS }
+        IrisPillButton(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
             picker = Picker.BITRATE
         }
         val profile = when (option.profile) {
             ColorProfile.REC_709 -> "709"
             ColorProfile.HLG_10BIT -> "HLG"
             ColorProfile.LOG -> when (status.logAccepted) {
-                true -> "S-Log3"
-                false -> "S-Log3 failed"
-                null -> "S-Log3 …"
+                true -> "SLOG3"
+                false -> "SLOG3!"
+                null -> "SLOG3…"
             }
         }
-        Pill(Picker.PROFILE.title, profile, idle && profiles.size > 1) { picker = Picker.PROFILE }
+        IrisPillButton(Picker.PROFILE.title, profile, idle && profiles.size > 1, option.profile != ColorProfile.REC_709) {
+            picker = Picker.PROFILE
+        }
     }
+    Hairline()
     val page = picker ?: return
     PickerDialog(page.title, dismiss = { picker = null }) {
         fun choose(intent: CameraIntent.Video) {
@@ -185,23 +182,18 @@ internal fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composab
 
 @Composable
 internal fun Choice(label: String, active: Boolean, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(Modifier.fillMaxWidth().semantics { contentDescription = label }
-        .selectable(active, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-        .sizeIn(minHeight = 48.dp)
-        .background(if (active) Panel else Color.Transparent, RoundedCornerShape(12.dp))
-        .padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
-        Column {
-            BasicText(label, style = Label.copy(color = if (!enabled) Color.Gray else if (active) Accent else Color.White,
-                fontSize = 15.sp, textAlign = TextAlign.Start))
-            if (note != null) BasicText(note, style = Label.copy(color = Accent, textAlign = TextAlign.Start))
-        }
-    }
+    IrisRadioRow(label = label, selected = active, note = note, enabled = enabled, onClick = onClick)
 }
 
 @Composable
 internal fun Group(title: String, choices: @Composable () -> Unit) {
-    Column(Modifier.selectableGroup()) {
-        BasicText(title, Modifier.padding(start = 10.dp, top = 10.dp), style = Label.copy(color = Color.LightGray))
+    Column(Modifier.selectableGroup().padding(top = 10.dp)) {
+        Text(
+            text = title.uppercase(Locale.ROOT),
+            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, letterSpacing = 1.6.sp),
+        )
+        Hairline()
         choices()
     }
 }
@@ -214,26 +206,20 @@ internal fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Bool
     val source = when (audio.source) {
         MicSource.CAMCORDER -> "CAM"
         MicSource.MIC -> "MIC"
-        MicSource.UNPROCESSED -> "UNPROC"
+        MicSource.UNPROCESSED -> "RAW"
     }
-    Pill("Audio", "$source · ${audio.sampleRate.khz()}\n${audio.bitrate.kbps()}", idle && canEdit) {
-        expanded = true
-    }
+    IrisPillButton("Audio", "$source ${audio.sampleRate.khz()}", idle && canEdit) { expanded = true }
     if (expanded) PickerDialog("Audio", dismiss = { expanded = false }) {
         fun choose(intent: CameraIntent.Video) {
             expanded = false
             send(intent)
         }
         Group("Mic source") {
-            caps.sources.forEach {
-                Choice(it.name, audio.source == it) { choose(CameraIntent.SetMicSource(it)) }
-            }
+            caps.sources.forEach { Choice(it.name, audio.source == it) { choose(CameraIntent.SetMicSource(it)) } }
         }
         if (caps.inputs.isNotEmpty()) Group("Preferred input") {
             Choice("System default", audio.deviceId == null) { choose(CameraIntent.SetAudioDevice(null)) }
-            caps.inputs.forEach {
-                Choice(it.name, it.id == audio.deviceId) { choose(CameraIntent.SetAudioDevice(it.id)) }
-            }
+            caps.inputs.forEach { Choice(it.name, it.id == audio.deviceId) { choose(CameraIntent.SetAudioDevice(it.id)) } }
         }
         Group("Sample rate") {
             rates.forEach { Choice(it.khz(), it == audio.sampleRate) { choose(CameraIntent.SetSampleRate(it)) } }
@@ -251,18 +237,29 @@ internal fun VideoShutter(status: VideoStatus, ready: Boolean, send: (CameraInte
     val settings = status.settings
     val admitted = settings != null && (settings.option.profile != ColorProfile.LOG || status.logAccepted == true)
     val enabled = recording || (idle && ready && admitted)
-    Box(Modifier.size(72.dp).clip(CircleShape)
-        .border(3.dp, if (enabled) Color.White else Color.Gray, CircleShape)
-        .semantics { contentDescription = when (status.phase) {
-            RecordingPhase.RECORDING -> "Stop recording"
-            RecordingPhase.STOPPING -> "Saving recording"
-            RecordingPhase.IDLE -> "Start recording"
-        } }
-        .clickable(enabled, role = Role.Button) {
-            send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
-        }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (idle) 56.dp else 26.dp)
-            .background(if (enabled) Red else Color.DarkGray, if (idle) CircleShape else RoundedCornerShape(5.dp)))
+    val interaction = remember { MutableInteractionSource() }
+    val innerSize by animateDpAsState(if (idle) 52.dp else 24.dp, spring(stiffness = Spring.StiffnessMedium), label = "vSize")
+    val innerRadius by animateDpAsState(if (idle) 26.dp else 2.dp, spring(stiffness = Spring.StiffnessMedium), label = "vRad")
+    val innerColor by animateColorAsState(if (enabled) Bench.Vermilion else Bench.Raised, label = "vCol")
+    Box(
+        modifier = Modifier
+            .size(74.dp)
+            .pressScale(interaction)
+            .clip(CircleShape)
+            .border(2.dp, if (enabled) Bench.Bone else Bench.InkDim, CircleShape)
+            .semantics {
+                contentDescription = when (status.phase) {
+                    RecordingPhase.RECORDING -> "Stop recording"
+                    RecordingPhase.STOPPING -> "Saving recording"
+                    RecordingPhase.IDLE -> "Start recording"
+                }
+            }
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
+                send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(innerSize).background(innerColor, RoundedCornerShape(innerRadius)))
     }
 }
 
@@ -271,10 +268,21 @@ internal fun RecordingClock(status: VideoStatus) {
     val recording = status.phase == RecordingPhase.RECORDING
     val seconds = status.elapsedMs / 1000
     val clock = if (seconds >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-        else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
-    BasicText(if (status.phase == RecordingPhase.STOPPING) "Saving…" else clock, Modifier.oriented(),
-        style = Mono.copy(color = if (recording) Red else Color.White,
-            fontSize = 15.sp, textAlign = TextAlign.Center))
+    else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+    Row(
+        modifier = Modifier.orientedIcon(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (recording) Box(Modifier.size(6.dp).background(Bench.Vermilion, CircleShape))
+        Text(
+            text = if (status.phase == RecordingPhase.STOPPING) "SAVING" else clock,
+            style = MaterialTheme.typography.labelLarge.copy(
+                color = if (recording) Bench.Vermilion else Bench.Bone,
+                textAlign = TextAlign.Center,
+            ),
+        )
+    }
 }
 
 internal fun VideoPipelineMode.label(main10: Boolean) = when (this) {
@@ -296,14 +304,13 @@ internal fun VideoStatus.readout(): String? = buildList {
         val codec = output.mime.substringAfter('/').uppercase()
         val prefix = if (phase == RecordingPhase.IDLE) "Last" else "Encoder"
         add(listOfNotNull("$prefix ${output.size.label()}", codec, output.bitDepth?.let { "$it-bit" }).joinToString(" · "))
-        // A completed file has already passed curve inspection. A new preview is independent.
         val profile = output.profile?.takeUnless {
             it == ColorProfile.LOG && phase != RecordingPhase.IDLE && logAccepted != true
         }?.label()
         add(listOfNotNull(profile ?: "Profile unconfirmed", output.bitrate?.mbps()).joinToString(" · "))
         val audio = listOfNotNull(
             output.audioMime?.let { if (it == "audio/mp4a-latm") "AAC" else it.substringAfter('/') },
-            output.sampleRate?.khz(), output.channels?.let { "$it ch" }, output.audioBitrate?.kbps()
+            output.sampleRate?.khz(), output.channels?.let { "$it ch" }, output.audioBitrate?.kbps(),
         )
         if (audio.isNotEmpty()) add(audio.joinToString(" · "))
     }

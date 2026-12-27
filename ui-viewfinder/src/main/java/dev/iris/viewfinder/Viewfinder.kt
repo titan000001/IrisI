@@ -4,12 +4,20 @@ import android.content.Context
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,19 +32,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +58,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -69,22 +77,28 @@ import dev.iris.camera.LensCapabilities
 import dev.iris.camera.MediaPreviewLoader
 import dev.iris.camera.MeteringPoint
 import dev.iris.camera.PreviewSpec
+import dev.iris.camera.RecordingPhase
 import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader? = null) {
-    androidx.compose.runtime.CompositionLocalProvider(DialFeedback provides state.preferences.haptics) {
-        ControlOrientation(state.uiRotationDegrees) { CameraLayout(state, onIntent, mediaLoader) }
+    IrisTheme {
+        CompositionLocalProvider(DialFeedback provides state.preferences.haptics) {
+            ControlOrientation(state.uiRotationDegrees) { CameraLayout(state, onIntent, mediaLoader) }
+        }
     }
 }
 
 @Composable
 private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bench.Void).safeDrawingPadding()) {
         val landscape = maxWidth > maxHeight && maxWidth >= 540.dp
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
         val video = state.mode == CameraMode.VIDEO
+        val idle = state.video.phase == RecordingPhase.IDLE && !state.capture.inFlight && !state.capture.bursting
+        var lutPreview by remember(state.selectedKey, state.mode, idle) { mutableStateOf<LutPreviewSession?>(null) }
+        val previewingLut = lutPreview != null
         val issue = when (state.mode) {
             CameraMode.PHOTO -> state.capture.error
             CameraMode.VIDEO -> state.video.error
@@ -100,45 +114,132 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                 if (state.mode == CameraMode.PHOTO) state.capture.savedReadout()?.let { add(it) }
             }
         }.joinToString("\n")
-        Box(Modifier.fillMaxSize().padding(end = panel), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(end = if (previewingLut) 0.dp else panel), contentAlignment = Alignment.Center) {
             state.preview?.let { Preview(it, state, onIntent) }
+            val activeSession = lutPreview
+            if (activeSession != null && activeSession.selectedLut != null) {
+                Box(
+                    Modifier.matchParentSize().pointerInput(activeSession.selectedLut) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            lutPreview = activeSession.copy(comparing = true)
+                            onIntent(CameraIntent.SelectLut(null))
+                            waitForUpOrCancellation()
+                            val current = lutPreview
+                            if (current != null) {
+                                lutPreview = current.copy(comparing = false)
+                                onIntent(CameraIntent.SelectLut(current.selectedLut))
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        val activeSession = lutPreview
+        if (activeSession != null) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                LutPreviewTopBar(
+                    session = activeSession,
+                    onCancel = {
+                        onIntent(CameraIntent.SelectLut(activeSession.initialLut))
+                        if (activeSession.initialLut != null) onIntent(CameraIntent.SetLutBakeIn(activeSession.initialBake))
+                        lutPreview = null
+                    },
+                    onApply = {
+                        if (activeSession.comparing) onIntent(CameraIntent.SelectLut(activeSession.selectedLut))
+                        lutPreview = null
+                    },
+                )
+                LutPreviewBottomBar(
+                    state = state,
+                    session = activeSession,
+                    onSelect = { lut ->
+                        lutPreview = activeSession.copy(selectedLut = lut, comparing = false)
+                        onIntent(CameraIntent.SelectLut(lut))
+                    },
+                    onCompareChange = { holding ->
+                        lutPreview = activeSession.copy(comparing = holding)
+                        onIntent(CameraIntent.SelectLut(if (holding) null else activeSession.selectedLut))
+                    },
+                    onToggleBake = { bake -> onIntent(CameraIntent.SetLutBakeIn(bake)) },
+                    onImportSingle = {
+                        lutPreview = null
+                        onIntent(CameraIntent.PickLut)
+                    },
+                    onImportBatch = {
+                        lutPreview = null
+                        onIntent(CameraIntent.PickLuts)
+                    },
+                )
+            }
+            return@BoxWithConstraints
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
             if (lens != null) {
                 StatusBar(state, onIntent)
                 MonitoringToolbar(state.monitoring, state.gpuAvailable, state.deviceLevel != null, onIntent)
-                if ((video || state.gpuAvailable) && !state.mode.creative) LookPills(state, onIntent)
+                if ((video || state.gpuAvailable) && !state.mode.creative) {
+                    LookPills(state, onIntent) {
+                        lutPreview = LutPreviewSession(
+                            initialLut = state.activeLut,
+                            initialBake = state.lutBakeIn,
+                            selectedLut = state.activeLut,
+                        )
+                    }
+                }
             }
             if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 val histogram = state.histogram?.takeIf { state.monitoring.showHistogram && state.gpuAvailable }
                 if (histogram != null) LiveHistogram(histogram, Modifier.align(Alignment.TopEnd))
                 if (status.isNotBlank()) {
-                    BasicText(
-                        status,
-                        Modifier.padding(end = if (histogram != null) 138.dp else 0.dp)
+                    Box(
+                        modifier = Modifier
+                            .padding(end = if (histogram != null) 140.dp else 0.dp)
+                            .background(if (errors.isEmpty()) Color(0xC8050506) else Color(0xE62C110E))
+                            .border(0.75.dp, if (errors.isEmpty()) Bench.HairlineStrong else Bench.Vermilion)
                             .verticalScroll(rememberScrollState())
-                            .background(Color(0xB8000000), RoundedCornerShape(8.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
-                        style = Mono.copy(color = if (errors.isEmpty()) Color.White else Alert)
-                    )
+                    ) {
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = if (errors.isEmpty()) Bench.Bone else Bench.Vermilion,
+                            ),
+                        )
+                    }
                 }
                 val countdown = state.countdownSec
                 if (countdown != null && countdown > 0) {
-                    BasicText(
-                        countdown.toString(),
-                        Modifier.align(Alignment.Center)
-                            .background(Color(0xA6000000), CircleShape)
-                            .padding(horizontal = 28.dp, vertical = 14.dp),
-                        style = TextStyle(color = Accent, fontSize = 56.sp, fontWeight = FontWeight.Bold),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(92.dp)
+                            .background(Color(0xD8050506), CircleShape)
+                            .border(1.dp, Bench.Brass, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            countdown.toString(),
+                            modifier = Modifier.orientedIcon(),
+                            style = MaterialTheme.typography.displaySmall.copy(color = Bench.Brass),
+                        )
+                    }
                 }
                 val exposure = state.longExposureProgress
                 if (exposure.active) {
-                    BasicText(exposure.targetDurationNs.exposingLabel(),
-                        Modifier.align(Alignment.BottomCenter).background(Color.Black, RoundedCornerShape(50))
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .background(Color(0xE0050506))
+                            .border(0.75.dp, Bench.Brass)
                             .padding(horizontal = 14.dp, vertical = 7.dp),
-                        style = Mono.copy(color = Accent, fontSize = 14.sp))
+                    ) {
+                        Text(
+                            exposure.targetDurationNs.exposingLabel(),
+                            style = MaterialTheme.typography.labelLarge.copy(color = Bench.Brass),
+                        )
+                    }
                 }
             }
             if (video) AudioMeter(state.video.levels)
@@ -158,11 +259,15 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, media
     val lens = state.activeLens ?: return
     val streaming = state.phase == CameraPhase.STREAMING
     val captures = supportedCaptureModes(lens, state.capture)
-    Column(Modifier.fillMaxWidth().background(Color.Black).pointerInput(Unit) { detectTapGestures { } },
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        // Keep Stop and the clock in reach with an expanded dial on a short landscape display.
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxWidth().background(Bench.Deck).pointerInput(Unit) { detectTapGestures { } },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Hairline()
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             if (streaming && !state.mode.creative) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
             val modes = CameraMode.entries.filter { it == state.mode || lens.supportsMode(it, state.gpuAvailable) }
             if (modes.size > 1) {
@@ -212,29 +317,34 @@ private fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supp
     if (modes.isEmpty()) return
     val busy = status.bursting || status.inFlight
     val burstMode = status.mode == CaptureMode.RAW_BURST
-    val style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    Column(Modifier.fillMaxWidth().background(Color.Black).pointerInput(Unit) { detectTapGestures { } },
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup()) {
+    Column(
+        Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             for (mode in modes) {
-                val selected = mode == status.mode
-                Box(Modifier.selectable(selected, enabled = !busy, role = Role.RadioButton) {
-                    send(CameraIntent.SetCaptureMode(mode))
-                }.sizeIn(minWidth = 64.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-                    BasicText(mode.label, Modifier.oriented(), style = style.copy(color = if (selected) Accent else Color.LightGray))
-                }
+                IrisSegmentItem(
+                    label = mode.label,
+                    selected = mode == status.mode,
+                    enabled = !busy,
+                    compact = true,
+                    minWidthDp = 56,
+                ) { send(CameraIntent.SetCaptureMode(mode)) }
             }
         }
         if (burstMode && status.mode in modes) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val limit = status.burstLimit
-                BurstPill("Limit: ${limit ?: "∞"}", limit != null, !busy) {
+                IrisPillButton("Limit: ${limit ?: "∞"}", "LIM ${limit ?: "∞"}", !busy, highlight = limit != null) {
                     send(CameraIntent.SetBurstLimit(BurstOptions.limits.nextAfter(limit)))
                 }
                 if (supportsAeb) {
                     val step = status.burstBracketEvStep
-                    val value = if (step == 0f) "OFF" else "±${step.short()} EV"
-                    BurstPill("AEB: $value", step != 0f, !busy) {
+                    val value = if (step == 0f) "OFF" else "±${step.short()}"
+                    IrisPillButton("AEB: $value", "AEB $value", !busy, highlight = step != 0f) {
                         send(CameraIntent.SetBurstBracketEvStep(BurstOptions.evSteps.nextAfter(step)))
                     }
                 }
@@ -258,32 +368,70 @@ private fun PhotoShutter(status: CaptureStatus, modes: List<CaptureMode>, ready:
         else -> "Capture ${status.mode.label}"
     }
     val enabled = status.bursting || (ready && !busy && status.mode in modes)
-    Box(Modifier.size(72.dp).clip(CircleShape).background(Color.Black)
-        .semantics { contentDescription = description }
-        .clickable(enabled = enabled, role = Role.Button) { send(action) },
-        contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val ring = if (busy) Accent else Color.White
-            drawCircle(ring, center.x - 2.dp.toPx(), style = Stroke(3.dp.toPx()))
-            if (!status.bursting) drawCircle(ring, center.x - 8.dp.toPx(), style = Stroke(1.dp.toPx()))
-        }
-        if (status.bursting) Box(Modifier.size(24.dp).background(Accent, RoundedCornerShape(4.dp)))
+    val interaction = remember { MutableInteractionSource() }
+    val innerSize by animateDpAsState(
+        targetValue = if (status.bursting) 24.dp else 56.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "shutterSize",
+    )
+    val innerRadius by animateDpAsState(
+        targetValue = if (status.bursting) 2.dp else 28.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "shutterRadius",
+    )
+    val ringColor by animateColorAsState(
+        when {
+            busy -> Bench.Brass
+            enabled -> Bench.Bone
+            else -> Bench.InkDim
+        },
+        label = "shutterRing",
+    )
+    val coreColor by animateColorAsState(
+        when {
+            status.bursting -> Bench.Vermilion
+            busy -> Bench.Brass
+            enabled -> Bench.Bone
+            else -> Bench.Raised
+        },
+        label = "shutterCore",
+    )
+    Box(
+        modifier = Modifier
+            .size(74.dp)
+            .pressScale(interaction)
+            .clip(CircleShape)
+            .border(2.dp, ringColor, CircleShape)
+            .semantics { contentDescription = description }
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
+                send(action)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(innerSize).background(coreColor, RoundedCornerShape(innerRadius)))
     }
 }
 
 @Composable
 private fun ShutterRow(
-    state: CameraState, send: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?, shutter: @Composable () -> Unit,
+    state: CameraState,
+    send: (CameraIntent) -> Unit,
+    mediaLoader: MediaPreviewLoader?,
+    shutter: @Composable () -> Unit,
 ) {
     val still = state.capture
     val busy = state.busy
     var presetsOpen by remember(state.mode, busy) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).sizeIn(minHeight = 72.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp).sizeIn(minHeight = 76.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             val item = state.latestMedia
             if (!busy && item != null && mediaLoader != null) ReviewButton(item, mediaLoader, state.galleryError, send)
             else if (still.bursting || (still.inFlight && still.mode == CaptureMode.RAW_BURST)) {
-                BasicText("${still.burstFrameCount} saved", Modifier.oriented(), style = Mono.copy(color = Accent))
+                Text("${still.burstFrameCount} SAVED", Modifier.orientedIcon(),
+                    style = MaterialTheme.typography.labelLarge.copy(color = Bench.Brass))
             }
         }
         shutter()
@@ -292,15 +440,18 @@ private fun ShutterRow(
                 busy && state.mode == CameraMode.VIDEO -> RecordingClock(state.video)
                 busy -> {
                     val caption = when {
-                        still.bursting -> "Tap to stop"
-                        still.mode == CaptureMode.RAW_BURST -> "Finishing…"
-                        else -> "Capturing…"
+                        still.bursting -> "STOP"
+                        still.mode == CaptureMode.RAW_BURST -> "FINISHING"
+                        else -> "CAPTURING"
                     }
-                    BasicText(caption, Modifier.oriented(), style = Mono.copy(color = Accent, textAlign = TextAlign.Center))
+                    Text(caption, Modifier.orientedIcon(),
+                        style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, textAlign = TextAlign.Center))
                 }
-                else -> Pill("PRESET", "PRESET", !state.presetBusy && state.phase == CameraPhase.STREAMING) {
-                    presetsOpen = true
-                }
+                else -> IrisPillButton(
+                    title = "PRESET",
+                    value = "PRESETS",
+                    enabled = !state.presetBusy && state.phase == CameraPhase.STREAMING,
+                ) { presetsOpen = true }
             }
         }
     }
@@ -308,18 +459,6 @@ private fun ShutterRow(
 }
 
 private fun <T> List<T>.nextAfter(value: T) = this[(indexOf(value) + 1) % size]
-
-@Composable
-private fun BurstPill(label: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(50)
-    val color = if (active) Accent else Color.LightGray
-    Box(Modifier.clip(shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .sizeIn(minWidth = 96.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        BasicText(label, Modifier.oriented().background(Color.Black, shape).border(1.dp, color, shape)
-            .padding(horizontal = 16.dp, vertical = 7.dp),
-            style = Mono.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.Medium))
-    }
-}
 
 private fun CameraTelemetry.readout(lens: LensCapabilities?): String {
     val focal = focalLengthMm?.let { "${it.short()} mm" } ?: "—"
@@ -344,7 +483,6 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
             else -> 0
         }
     }
-    // Fit the rotated output, even on a fallback holder with a different aspect.
     val sensor = spec.sensorOrientation
     val display = if (spec.facing == Facing.FRONT) -rotation else rotation
     val swap = sensor != null && (sensor - display) % 180 != 0
@@ -357,7 +495,7 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
                 factory = { context -> PreviewSurface(context, size) { send(it) } },
                 modifier = Modifier.matchParentSize(),
                 onReset = null,
-                onRelease = { it.dispose() }
+                onRelease = { it.dispose() },
             )
         }
         val lens = state.activeLens ?: return@Box
@@ -367,21 +505,30 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
         val canMeter = lens.maxAeRegions > 0 && !controls.manualExposure && !controls.aeLocked
         val canFocus = lens.maxAfRegions > 0 && controls.focusDistance == null && !controls.afLocked
         if (state.phase == CameraPhase.STREAMING && sensor != null) {
-            // The overlay has exactly the SurfaceView bounds. Letterbox bars cannot generate taps.
             val taps = if (!canMeter && !canFocus) Modifier else Modifier.pointerInput(lens.key, rotation, spec) {
                 detectTapGestures { tap ->
                     val view = Dimensions(this.size.width, this.size.height)
                     send(CameraIntent.TapToFocus(MeteringPoint(
                         (tap.x / view.width).coerceIn(0f, 1f), (tap.y / view.height).coerceIn(0f, 1f),
-                        view, rotation
+                        view, rotation,
                     )))
                 }
             }
             Canvas(Modifier.matchParentSize().then(taps)) {
                 controls.meteringPoint?.takeIf { it.displayRotation == rotation }?.let { point ->
-                    val center = Offset(point.x * this.size.width, point.y * this.size.height)
-                    drawCircle(Color.Black.copy(alpha = 0.55f), 22.dp.toPx(), center, style = Stroke(3.dp.toPx()))
-                    drawCircle(Accent, 22.dp.toPx(), center, style = Stroke(1.5.dp.toPx()))
+                    val c = Offset(point.x * this.size.width, point.y * this.size.height)
+                    val s = 22.dp.toPx()
+                    val t = 7.dp.toPx()
+                    // Precision rangefinder focus bracket (instead of generic circle)
+                    val ink = Bench.Brass
+                    drawLine(ink, Offset(c.x - s, c.y - s), Offset(c.x - s + t, c.y - s), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x - s, c.y - s), Offset(c.x - s, c.y - s + t), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x + s, c.y - s), Offset(c.x + s - t, c.y - s), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x + s, c.y - s), Offset(c.x + s, c.y - s + t), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x - s, c.y + s), Offset(c.x - s + t, c.y + s), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x - s, c.y + s), Offset(c.x - s, c.y + s - t), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x + s, c.y + s), Offset(c.x + s - t, c.y + s), 1.4.dp.toPx())
+                    drawLine(ink, Offset(c.x + s, c.y + s), Offset(c.x + s, c.y + s - t), 1.4.dp.toPx())
                 }
             }
         }
@@ -393,7 +540,7 @@ private val surfaceIds = AtomicLong()
 private class PreviewSurface(
     context: Context,
     size: Dimensions,
-    private val send: (CameraIntent) -> Unit
+    private val send: (CameraIntent) -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private var token: Long? = null
 

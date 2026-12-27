@@ -71,6 +71,7 @@ internal object Manual3AMath {
             evSteps = ev?.let { controls.evSteps.coerceIn(it) } ?: 0,
             aeLocked = controls.aeLocked && lens.supportsAeLock && iso == null && time == null,
             afLocked = controls.afLocked && lens.supportsAfLock && focus == null,
+            torchEnabled = controls.torchEnabled && lens.flashAvailable,
             meteringPoint = controls.meteringPoint?.takeIf {
                 (lens.maxAeRegions > 0 || lens.maxAfRegions > 0) && it.valid()
             },

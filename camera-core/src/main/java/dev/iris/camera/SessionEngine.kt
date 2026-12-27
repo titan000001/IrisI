@@ -300,6 +300,7 @@ internal class SessionEngine<S : Any>(
                 afLocked = intent.afLocked ?: old.afLocked,
                 meteringPoint = old.meteringPoint.takeUnless { old.afLocked && intent.afLocked == false },
             )
+            is CameraIntent.SetTorch -> old.copy(torchEnabled = intent.enabled && lens.flashAvailable)
             is CameraIntent.TapToFocus -> {
                 val ae = !old.manualExposure && !old.aeLocked && lens.maxAeRegions > 0
                 val af = old.focusDistance == null && !old.afLocked && lens.maxAfRegions > 0
