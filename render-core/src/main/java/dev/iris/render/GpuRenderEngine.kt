@@ -106,7 +106,7 @@ class GpuRenderEngine(context: Context) : RenderEngine {
         return stream.reader().use(CubeLutParser::parse).also { cached = lut to it }
     }
 
-    override fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray {
+    override fun gradeJpeg(bytes: ByteArray, looks: LookSettings, quality: Int): ByteArray {
         if (!looks.bakeFor(ColorProfile.REC_709)) return bytes
         val cube = load(requireNotNull(looks.activeLut))
         // Bitmap.compress removes camera metadata. Keep the original exposure and optical
@@ -133,12 +133,12 @@ class GpuRenderEngine(context: Context) : RenderEngine {
                 }
                 bitmap.setPixels(pixels, 0, pixels.size, 0, row, pixels.size, 1)
             }
-            temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, it)) }
+            temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) }
             if (attributes.isNotEmpty()) ExifInterface(temp.absolutePath).apply {
                 for ((tag, value) in attributes) setAttribute(tag, value)
                 saveAttributes()
             }
-            Log.i(VERIFY, "JPEG LUT bake changedPixels=$changed orientation=$orientation")
+            Log.i(VERIFY, "JPEG LUT bake changedPixels=$changed orientation=$orientation quality=$quality")
             return temp.readBytes()
         } finally {
             bitmap.recycle()

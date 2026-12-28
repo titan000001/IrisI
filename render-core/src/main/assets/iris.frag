@@ -11,6 +11,7 @@ uniform vec3 domainMin, domainMax;
 uniform bool useLut;
 uniform mat3 gamut;
 uniform int transfer;
+uniform bool gradeProbe;
 
 #ifdef BAYER
 uniform highp usampler2D rawInput;
@@ -86,7 +87,15 @@ vec3 encode(vec3 rgb) {
     return mix(1.099 * pow(c, vec3(0.45)) - 0.099, 4.5*c, lessThan(c, vec3(0.018)));
 }
 void main() {
-    vec3 rgb = encode(gamut * linearSource());
+    vec3 linear;
+    if (gradeProbe) {
+        // Four offscreen reference patches exercise the same gamut and transfer as a take.
+        int x = int(gl_FragCoord.x);
+        linear = x == 0 ? vec3(0.0) : x == 1 ? vec3(0.18) : x == 2 ? vec3(0.9) : vec3(0.7, 0.2, 0.04);
+    } else {
+        linear = linearSource();
+    }
+    vec3 rgb = encode(gamut * linear);
     if (useLut) {
         vec3 p = clamp((rgb - domainMin) / (domainMax - domainMin), 0.0, 1.0);
         float n = float(textureSize(lut, 0).x);

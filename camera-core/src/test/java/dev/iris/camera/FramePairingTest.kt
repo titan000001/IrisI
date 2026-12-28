@@ -99,6 +99,21 @@ class FramePairingTest {
         assertEquals(2, drops.size)
     }
 
+    @Test fun queuedVideoMetadataDoesNotNeedMoreImageLeases() {
+        val video = FramePairing<Buffer, String>(2, 500, { image, value -> pairs.add(image to value) },
+            { drops.add(it) }, resultCapacity = 8)
+        for (i in 1L..8L) video.result(i, "frame$i", i)
+        for (i in 8L downTo 1L) video.image(i, Buffer(), 10)
+        assertTrue(drops.isEmpty())
+        assertEquals((8 downTo 1).map { "frame$it" }, pairs.map { it.second })
+        val first = Buffer()
+        video.image(11, first, 12)
+        video.image(12, Buffer(), 13)
+        video.image(13, Buffer(), 14)
+        assertEquals(1, first.closes)
+        video.clear()
+    }
+
     @Test fun closeWaitsForAllAcceptedWritesAndRejectsLatePairs() {
         val life = RawCaptureLifecycle(2)
         assertFalse(life.beginWrite(8, null))

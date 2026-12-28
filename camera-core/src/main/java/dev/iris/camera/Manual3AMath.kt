@@ -9,6 +9,15 @@ import kotlin.math.roundToInt
 internal data class SeededExposure(val iso: Int, val exposureTimeNs: Long)
 internal data class MeteringArea(val left: Int, val top: Int, val side: Int)
 
+/** EV is a physical offset. Camera2 represents it as a lens-specific number of steps. */
+internal fun ManualControls.rebaseEv(previous: Float?, next: Float?): ManualControls {
+    if (evSteps == 0 || previous == next || previous == null || next == null ||
+        !previous.isFinite() || previous <= 0f || !next.isFinite() || next <= 0f) return this
+    val magnitude = kotlin.math.abs(evSteps.toDouble()) * previous / next
+    val steps = magnitude.roundToInt()
+    return copy(evSteps = if (evSteps < 0) -steps else steps)
+}
+
 internal object Manual3AMath {
     private fun WhiteBalance.bounded(cct: IntRange? = null) = WhiteBalance(
         kelvin.coerceIn(cct ?: WhiteBalance.KELVIN),

@@ -41,6 +41,17 @@ class VideoSelectionTest {
         assertEquals(listOf(ColorProfile.REC_709), ColorProfile.entries.filter(look.copy(lutBakeIn = true)::bakeFor))
     }
 
+    @Test fun aMatchingPlanAloneCannotConfirmTheOutputGrade() {
+        val log = base.copy(profile = ColorProfile.LOG, main10 = true)
+        val request = GpuTelemetry(log.pipeline, wide, wide, 0, 0, 1f, 10, log.profile, false)
+        assertFalse(request.matchesOutput(log))
+        val verified = request.copy(gradeVerified = true)
+        assertTrue(verified.matchesOutput(log))
+        assertFalse(verified.copy(outputBits = 8).matchesOutput(log))
+        assertFalse(verified.copy(output = native).matchesOutput(log))
+        assertFalse(verified.copy(profile = ColorProfile.REC_709).matchesOutput(log))
+    }
+
     @Test fun selectionUsesAdmittedCombinationsAndReclampsBitrate() {
         val start = caps.resolve(null)!!
         assertEquals(base, start.option)
@@ -88,6 +99,20 @@ class VideoSelectionTest {
         assertTrue(mixed.allowsPair(8, 8))
         assertTrue(supportsCadence(33_337_750, 30))
         assertFalse(supportsCadence(33_337_750, 60))
+    }
+
+    @Test fun hlgRequiresTheRightSensorPathAndNeverRetriesAnSdrCameraStream() {
+        assertTrue(allowsHlg(VideoPipelineMode.CLEAN_GPU, lensHlg = true, cameraHlg = true))
+        assertFalse(allowsHlg(VideoPipelineMode.CLEAN_GPU, lensHlg = true, cameraHlg = false))
+        assertFalse(allowsHlg(VideoPipelineMode.CLEAN_GPU, lensHlg = false, cameraHlg = true))
+        assertTrue(allowsHlg(VideoPipelineMode.RAW_ISP, lensHlg = true, cameraHlg = false))
+        assertFalse(allowsHlg(VideoPipelineMode.RAW_ISP, lensHlg = false, cameraHlg = true))
+        val hlg = base.copy(main10 = true, profile = ColorProfile.HLG_10BIT, hlgInput = true)
+        val fallbacks = caps.copy(options = listOf(hlg, hlg.copy(hlgInput = false)))
+        val settings = VideoSettings(hlg, 20_000_000, AudioSettings())
+        assertEquals(listOf(hlg), settings.previewPlans(fallbacks).map { it.first }.distinct())
+        assertEquals(listOf(ColorProfile.REC_709), EncodedVideoProbe.allowedProfiles(false))
+        assertEquals(ColorProfile.entries, EncodedVideoProbe.allowedProfiles(true))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

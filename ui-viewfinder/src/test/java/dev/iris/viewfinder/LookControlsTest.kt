@@ -2,6 +2,7 @@ package dev.iris.viewfinder
 
 import dev.iris.camera.AudioSettings
 import dev.iris.camera.CameraMode
+import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraState
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.CaptureStatus
@@ -27,6 +28,19 @@ class LookControlsTest {
         val route = LensRoute.DirectOpen("fixture", listOf(size), null)
         val option = VideoOption(size, true, 24, profile, "encoder", "video/hevc", 1..10, route, main10 = true)
         return VideoStatus(VideoSettings(option, 5, AudioSettings()))
+    }
+
+    @Test fun comparisonRestoresBothTheSelectedLookAndItsBakeOverride() {
+        val lut = requireNotNull(look.activeLut)
+        val commands = mutableListOf<CameraIntent>()
+        for (bake in listOf(false, true)) {
+            commands.clear()
+            LutPreviewSession(null, !bake, lut, comparing = true, selectedBake = bake).restoreSelection { commands += it }
+            assertEquals(listOf(CameraIntent.SelectLut(lut), CameraIntent.SetLutBakeIn(bake)), commands)
+        }
+        commands.clear()
+        LutPreviewSession(lut, true, null).restoreSelection { commands += it }
+        assertEquals(listOf(CameraIntent.SelectLut(null)), commands)
     }
 
     @Test fun rawFilesAreAlwaysPreviewOnly() {

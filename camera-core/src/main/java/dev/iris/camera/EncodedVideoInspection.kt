@@ -168,7 +168,13 @@ internal object EncodedVideoInspection {
         val (video, audio) = tracks(fd, timelapseFrames?.let { option.fps })
         Log.i(VERIFY, "MP4 file=$filename videoTrack=${video.format} audioTrack=${audio?.format}")
         val actual = telemetry(video.format, audio?.format, logAccepted).copy(
-            bitrate = video.bitrate, audioBitrate = audio?.bitrate)
+            bitrate = video.bitrate, audioBitrate = audio?.bitrate,
+            audioEndDeltaUs = audio?.let { (it.firstUs - video.firstUs) + (it.durationUs - video.durationUs) },
+        )
+        if (actual.audioTimingWarning) {
+            // Preserve the take. A late or missing audio tail should be visible after saving.
+            Log.w(VERIFY, "A/V timing warning file=$filename audioEndDeltaUs=" + actual.audioEndDeltaUs)
+        }
         val sequence = video.format.sequence()
         val (offset, luma) = verifyFrames(video.durationUs) {
             sample(fd, video.firstUs + it, actual.size)
@@ -187,7 +193,8 @@ internal object EncodedVideoInspection {
                 "audioTrackBps=${audio.format.int(MediaFormat.KEY_BIT_RATE)} videoTrackBps=${video.format.int(MediaFormat.KEY_BIT_RATE)} " +
                 "ptsMonotonic=${video.monotonic && audio.monotonic} maxVideoDeltaUs=${video.maxDeltaUs} " +
                 "audioPackets=${audio.count} maxAudioDeltaUs=${audio.maxDeltaUs} " +
-                "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs}"
+                "audioDurationUs=${audio.durationUs} audioOffsetUs=${audio.firstUs - video.firstUs} " +
+                "audioEndDeltaUs=" + actual.audioEndDeltaUs
         }
         Log.i(VERIFY, "Inspection file=$filename pipeline=${option.pipeline} requested=${option.profile} gate=${option.openGate} " +
             "requestedBps=${settings.bitrate} measuredBps=${video.bitrate} " +

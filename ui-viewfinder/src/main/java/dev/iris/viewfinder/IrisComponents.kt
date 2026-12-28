@@ -177,12 +177,11 @@ internal fun IrisSegmentItem(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.orientedIcon(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.orientedIcon().size(14.dp))
             }
             Text(
                 text = label.uppercase(Locale.ROOT),
@@ -403,12 +402,11 @@ internal fun IrisPillButton(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.orientedIcon(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.orientedIcon().size(14.dp))
             } else if (highlight) {
                 Box(Modifier.size(5.dp).background(accent.copy(alpha = if (enabled) 1f else 0.55f), CircleShape))
             }
@@ -718,12 +716,11 @@ internal fun IrisActionButton(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.orientedIcon(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.orientedIcon().size(16.dp))
             }
             Text(
                 text = label.uppercase(Locale.ROOT),

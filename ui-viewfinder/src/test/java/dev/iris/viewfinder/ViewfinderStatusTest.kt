@@ -4,6 +4,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import dev.iris.camera.AudioSettings
 import dev.iris.camera.CameraMode
+import dev.iris.camera.CaptureStatus
+import dev.iris.camera.CreativePhase
+import dev.iris.camera.CreativeStatus
 import dev.iris.camera.CameraPreset
 import dev.iris.camera.CameraState
 import dev.iris.camera.CameraTelemetry
@@ -35,6 +38,47 @@ class ViewfinderStatusTest {
     private val option = VideoOption(size, true, 30, ColorProfile.LOG, "fixture", "video/hevc", 1..10,
         route, main10 = true)
     private val video = VideoStatus(VideoSettings(option, 8, AudioSettings()))
+
+    @Test fun openingAnotherPanelReplacesThePreviousEditorAndTheSameTapDismisses() {
+        val panels = listOf(FinderPanel.Monitor, FinderPanel.Source, FinderPanel.Format,
+            FinderPanel.Lenses, FinderPanel.Telemetry) + FinderPanel.Manual.entries
+        for (first in panels) {
+            assertEquals(first, null.toggle(first))
+            assertNull(first.toggle(first))
+            for (other in panels.filter { it != first }) assertEquals(other, first.toggle(other))
+        }
+    }
+
+    @Test fun captureHidesSetupButRecordingStillAllowsLiveAdjustments() {
+        val photo = CameraState()
+        assertTrue(photo.setupAvailable)
+        val recording = photo.copy(mode = CameraMode.VIDEO, video = video.copy(phase = RecordingPhase.RECORDING))
+        assertFalse(recording.setupAvailable)
+        assertTrue(recording.liveAdjustments)
+        for (state in listOf(photo.copy(countdownSec = 2), photo.copy(presetBusy = true),
+            photo.copy(capture = CaptureStatus(bursting = true)), photo.copy(capture = CaptureStatus(inFlight = true)),
+            recording.copy(video = video.copy(phase = RecordingPhase.STOPPING)),
+            photo.copy(mode = CameraMode.LIGHT_PAINT, creative = CreativeStatus(phase = CreativePhase.PAUSED)),
+            photo.copy(mode = CameraMode.TIMELAPSE, creative = CreativeStatus(phase = CreativePhase.ACTIVE)))) {
+            assertFalse(state.setupAvailable)
+            assertFalse(state.liveAdjustments)
+        }
+    }
+
+    @Test fun compactSummariesFollowModeAndConfiguredOutput() {
+        val state = CameraState(telemetry = CameraTelemetry("lens", null, null, null, Dimensions(256, 192)),
+            capture = CaptureStatus(CaptureMode.CLEAN_JPEG, outputSize = size))
+        assertEquals("128×96", state.statusFields().format)
+        assertEquals("JPEG", state.formatSummary())
+        assertEquals("Burst ×3 AEB", state.copy(capture = CaptureStatus(CaptureMode.RAW_BURST,
+            burstLimit = 3, burstBracketEvStep = 1f)).formatSummary())
+        assertEquals("1s · Log", state.copy(mode = CameraMode.TIMELAPSE).formatSummary())
+        assertEquals("Lighten", state.copy(mode = CameraMode.LIGHT_PAINT).formatSummary())
+        assertEquals("SLOG3…", video.profileLabel())
+        assertEquals("SLOG3!", video.copy(logAccepted = false).profileLabel())
+        assertEquals("SLOG3", video.copy(logAccepted = true).profileLabel())
+        assertNull(state.copy(mode = CameraMode.VIDEO).formatSummary())
+    }
 
     @Test fun headerExposureRequiresAnObservedResult() {
         val state = CameraState(controls = ManualControls(iso = 1600, exposureTimeNs = 4_000_000_000))

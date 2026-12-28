@@ -4,6 +4,7 @@ import dev.iris.camera.ColorProfile
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** CPU references for the three active profiles in RawLens VfVideoGrade. Matrices are row-major. */
@@ -24,6 +25,22 @@ internal object VfVideoGrade {
         ColorProfile.LOG -> cine
         ColorProfile.HLG_10BIT -> bt2020
         ColorProfile.REC_709 -> identity
+    }
+
+    /** RGB8 references for the offscreen probe, independent of the camera scene and LUT. */
+    fun referencePatches(profile: ColorProfile): List<Int> {
+        val m = gamut(profile)
+        return listOf(List(3) { 0.0 }, List(3) { .18 }, List(3) { .9 }, listOf(.7, .2, .04)).flatMap { patch ->
+            List(3) { channel ->
+                val linear = patch.indices.sumOf { m[channel * 3 + it] * patch[it] }
+                val encoded = when (profile) {
+                    ColorProfile.LOG -> sonySlog3(linear)
+                    ColorProfile.HLG_10BIT -> hlgOetf(linear)
+                    ColorProfile.REC_709 -> bt709Oetf(linear)
+                }
+                (encoded * 255).roundToInt()
+            }
+        }
     }
 
     fun sonySlog3(x: Double): Double = if (x < .01125) (95 + x * (171.2102946929 - 95) / .01125) / 1023

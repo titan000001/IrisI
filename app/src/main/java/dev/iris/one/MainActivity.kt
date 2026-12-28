@@ -13,14 +13,17 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.RecordingPhase
+import dev.iris.camera.TimedStill
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
@@ -39,6 +42,7 @@ import dev.iris.camera.CameraPhase
 import dev.iris.camera.CameraSessionController
 import dev.iris.camera.MediaGalleryRepository
 import dev.iris.render.GpuRenderEngine
+import dev.iris.viewfinder.CameraAccessRequired
 import dev.iris.viewfinder.Viewfinder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -72,8 +76,15 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var granted by mutableStateOf(false)
+    private var cameraRequestDenied by mutableStateOf(false)
     private var countdownSec by mutableStateOf<Int?>(null)
-    private var countdownIntent: CameraIntent? = null
+    private var timedStill by mutableStateOf<TimedStill?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+
+    private fun cancelTimer() {
+        countdownSec = null
+        timedStill = null
+    }
+
     private var pendingLut by mutableStateOf<Uri?>(null)
     private var pendingLuts by mutableStateOf<List<Uri>>(emptyList())
     private val lutPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -100,6 +111,7 @@ class MainActivity : ComponentActivity() {
     }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         granted = it
+        cameraRequestDenied = !it
         if (granted && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             camera.accept(CameraIntent.Start)
         }
@@ -111,6 +123,7 @@ class MainActivity : ComponentActivity() {
         gallery = MediaGalleryRepository(applicationContext, ::confirmDelete)
         camera = CameraSessionController(applicationContext, GpuRenderEngine(applicationContext), gallery)
         granted = hasCameraPermission()
+        cameraRequestDenied = savedInstanceState?.getBoolean("cameraRequestDenied") == true
         level = DeviceLevelSensor(this, camera::accept)
         orientation = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
@@ -157,24 +170,40 @@ class MainActivity : ComponentActivity() {
                 pendingVideo = null
                 camera.accept(command)
             }
-            LaunchedEffect(countdownSec) {
+            val timer = timedStill
+            BackHandler(enabled = timer != null) { cancelTimer() }
+            val timerReady = timer?.validFor(state) == true && activityState == Lifecycle.State.RESUMED
+            LaunchedEffect(timer, countdownSec, timerReady) {
                 val left = countdownSec ?: return@LaunchedEffect
-                if (left <= 0) {
-                    val fire = countdownIntent
-                    countdownSec = null
-                    countdownIntent = null
-                    if (fire != null && activityState == Lifecycle.State.RESUMED && camera.state.value.phase == CameraPhase.STREAMING) {
-                        camera.accept(fire)
-                    }
+                if (!timerReady) {
+                    cancelTimer()
                     return@LaunchedEffect
                 }
                 kotlinx.coroutines.delay(1_000L)
-                if (countdownSec == left) countdownSec = left - 1
+                if (timedStill !== timer) return@LaunchedEffect
+                if (left > 1) countdownSec = left - 1 else {
+                    cancelTimer()
+                    if (lifecycle.currentState == Lifecycle.State.RESUMED && timer.validFor(camera.state.value)) {
+                        camera.accept(timer.command)
+                    }
+                }
             }
-            val visible = state.copy(uiRotationDegrees = uiRotation, batteryPercent = batteryPercent,
-                countdownSec = countdownSec,
-                message = if (granted) state.message else "Camera permission required")
-            Viewfinder(visible, ::dispatch, mediaLoader = gallery)
+            if (granted) {
+                val visible = state.copy(uiRotationDegrees = uiRotation, batteryPercent = batteryPercent,
+                    countdownSec = countdownSec)
+                Viewfinder(visible, ::dispatch, mediaLoader = gallery)
+            } else {
+                val settingsOnly = cameraRequestDenied && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+                CameraAccessRequired(settingsOnly) {
+                    if (settingsOnly) {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                        } catch (_: ActivityNotFoundException) {
+                            notifyUser("Allow camera access in Android settings under Apps → IrisI → Permissions.")
+                        }
+                    } else permission.launch(Manifest.permission.CAMERA)
+                }
+            }
         }
         if (!granted && savedInstanceState == null) permission.launch(Manifest.permission.CAMERA)
     }
@@ -239,18 +268,28 @@ class MainActivity : ComponentActivity() {
         else -> CameraIntent.CaptureStill
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!::camera.isInitialized || !hasWindowFocus()) return super.dispatchKeyEvent(event)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        handleCameraKey(event) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        handleCameraKey(event) || super.onKeyUp(keyCode, event)
+
+    private fun handleCameraKey(event: KeyEvent): Boolean {
+        if (!::camera.isInitialized || !granted || !hasWindowFocus()) return false
         val state = camera.state.value
         val code = event.keyCode
         val isHardwareShutter = code == KeyEvent.KEYCODE_CAMERA ||
             code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_HEADSETHOOK
         val isFocusKey = code == KeyEvent.KEYCODE_FOCUS
         val isVolumeKey = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
-        if (!isVolumeKey && !isHardwareShutter && !isFocusKey) return super.dispatchKeyEvent(event)
+        if (!isVolumeKey && !isHardwareShutter && !isFocusKey) return false
 
+        if (state.mode == CameraMode.LIGHT_PAINT || state.mode == CameraMode.TIMELAPSE) {
+            return false
+        }
         if (isFocusKey) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && state.phase == CameraPhase.STREAMING) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                timedStill == null && state.phase == CameraPhase.STREAMING) {
                 camera.accept(CameraIntent.SetLocks(afLocked = !state.controls.afLocked))
             }
             return true
@@ -263,7 +302,7 @@ class MainActivity : ComponentActivity() {
             return true
         }
         val mode = state.preferences.effectiveVolumeKeyMode
-        if (mode == dev.iris.camera.VolumeKeyMode.SYSTEM) return super.dispatchKeyEvent(event)
+        if (mode == dev.iris.camera.VolumeKeyMode.SYSTEM) return false
         if (event.action == KeyEvent.ACTION_DOWN && state.phase == CameraPhase.STREAMING) {
             val delta = if (code == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
             when (mode) {
@@ -272,14 +311,14 @@ class MainActivity : ComponentActivity() {
                     Log.i("CAM_VERIFY", "Volume shutter key=$code command=$command")
                     dispatch(command)
                 }
-                dev.iris.camera.VolumeKeyMode.EV -> {
+                dev.iris.camera.VolumeKeyMode.EV -> if (timedStill == null && !state.controls.manualExposure) {
                     val range = state.activeLens?.aeCompensationRange
                     if (range != null) {
                         val next = (state.controls.evSteps + delta).coerceIn(range.first, range.last)
                         camera.accept(CameraIntent.SetEv(next))
                     }
                 }
-                dev.iris.camera.VolumeKeyMode.FOCUS -> if (event.repeatCount == 0) {
+                dev.iris.camera.VolumeKeyMode.FOCUS -> if (event.repeatCount == 0 && timedStill == null) {
                     camera.accept(CameraIntent.SetLocks(afLocked = !state.controls.afLocked))
                 }
                 dev.iris.camera.VolumeKeyMode.SYSTEM -> Unit
@@ -289,6 +328,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatch(intent: CameraIntent) {
+        if (intent == CameraIntent.CancelSelfTimer) return cancelTimer()
+        if (timedStill != null && (intent is CameraIntent.SwitchLens || intent is CameraIntent.SetMode ||
+                intent is CameraIntent.SetCaptureMode || intent is CameraIntent.ApplyPreset)) cancelTimer()
         val video = intent == CameraIntent.SetMode(CameraMode.VIDEO) ||
             (intent is CameraIntent.ApplyPreset && camera.state.value.presets.any {
                 it.id == intent.id && it.mode == CameraMode.VIDEO
@@ -312,25 +354,26 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else if ((intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst) &&
-            camera.state.value.mode == CameraMode.PHOTO &&
-            !camera.state.value.busy
-        ) {
-            if (countdownSec != null) {
-                countdownSec = null
-                countdownIntent = null
-            } else {
-                val sec = camera.state.value.preferences.selfTimerSec
-                if (sec > 0) {
-                    countdownIntent = intent
-                    countdownSec = sec
-                } else camera.accept(intent)
-            }
+        } else if (intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst) {
+            if (timedStill != null) return cancelTimer()
+            val state = camera.state.value
+            val timer = TimedStill(state.selectedKey ?: return, state.capture.mode)
+            if (!timer.validFor(state) || timer.command != intent) return
+            val sec = state.preferences.selfTimerSec
+            if (sec > 0) {
+                timedStill = timer
+                countdownSec = sec
+            } else camera.accept(intent)
         } else camera.accept(intent)
     }
 
     private fun hasCameraPermission() =
         checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("cameraRequestDenied", cameraRequestDenied)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -343,8 +386,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        countdownSec = null
-        countdownIntent = null
+        cancelTimer()
         orientation.disable()
         window.decorView.removeCallbacks(commitRotation)
         pendingQuadrant = null

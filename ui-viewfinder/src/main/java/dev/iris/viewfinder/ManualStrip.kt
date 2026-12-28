@@ -1,10 +1,5 @@
 package dev.iris.viewfinder
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +29,7 @@ import dev.iris.camera.CaptureTelemetry
 import dev.iris.camera.LensCapabilities
 import dev.iris.camera.ManualControls
 import dev.iris.camera.WhiteBalance
+import dev.iris.viewfinder.FinderPanel.Manual as Tab
 import java.math.BigDecimal
 import java.util.Locale
 import kotlin.math.abs
@@ -70,18 +65,17 @@ internal fun CaptureTelemetry.readout(step: Float?, compact: Boolean = false): S
         "AE lock ${aeLocked.lockState()}  ·  AF lock ${afLocked.lockState()}"
 }
 
-private enum class Tab { ISO, SS, MF, WB, EV }
-
 @Composable
 internal fun ManualStrip(
     lens: LensCapabilities,
+    selected: Tab?,
+    select: (FinderPanel) -> Unit,
     controls: ManualControls,
     capture: CaptureTelemetry?,
     gpuAvailable: Boolean = false,
     peakingActive: Boolean = false,
     send: (CameraIntent) -> Unit,
 ) {
-    var selected by remember(lens.key) { mutableStateOf<Tab?>(null) }
     val tabs = remember(lens) {
         buildList {
             val ticks = lens.detents
@@ -102,16 +96,8 @@ internal fun ManualStrip(
             .pointerInput(Unit) { detectTapGestures { } },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AnimatedVisibility(
-            visible = active != null,
-            enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-            exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
-        ) {
-            if (active != null) {
-                key(lens.key, active == Tab.ISO || active == Tab.SS, active) {
-                    Adjustment(active, lens, controls, capture, gpuAvailable, peakingActive, send)
-                }
-            }
+        if (active != null) {
+            Adjustment(active, lens, controls, capture, gpuAvailable, peakingActive, send)
         }
         Row(
             modifier = Modifier
@@ -137,7 +123,7 @@ internal fun ManualStrip(
                         minWidthDp = 46,
                         compact = true,
                         accent = accent,
-                    ) { selected = if (active == tab) null else tab }
+                    ) { select(tab) }
                 }
                 if (ae || af) {
                     val locked = (ae && controls.aeLocked) || (af && controls.afLocked)
@@ -227,8 +213,8 @@ private fun Adjustment(
         return
     }
 
-    var tint by remember { mutableStateOf(false) }
-    var tempPeaking by remember { mutableStateOf(false) }
+    var tint by remember(lens.key, tab) { mutableStateOf(false) }
+    var tempPeaking by remember(lens.key, tab) { mutableStateOf(false) }
     val name = when (tab) {
         Tab.MF -> "Manual focus"
         Tab.WB -> if (tint) "Tint" else "White balance"
@@ -368,7 +354,11 @@ private fun Adjustment(
 
                 Tab.MF -> SquircleHudButton(
                     icon = if (c.afLocked) IrisIcons.FocusLock else IrisIcons.FocusUnlock,
-                    description = if (c.afLocked) "Unlock focus" else "Lock focus",
+                    description = when {
+                        c.focusDistance != null -> "Return to autofocus"
+                        c.afLocked -> "Unlock focus"
+                        else -> "Lock focus"
+                    },
                     active = c.afLocked || c.focusDistance != null,
                     enabled = lens.supportsAfLock || c.focusDistance != null,
                     accent = IrisPalette.Amber,

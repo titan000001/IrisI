@@ -141,9 +141,13 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
                 if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
                 val codec = encoders[key] ?: return
                 for (profile in EncodedVideoProbe.allowedProfiles(codec.main10)) {
-                    if (profile == ColorProfile.HLG_10BIT && DynamicRangeProfiles.HLG10 !in child.constraints) continue
+                    val hlg = profile == ColorProfile.HLG_10BIT
+                    if (hlg && (Build.VERSION.SDK_INT < 33 || !allowsHlg(pipeline,
+                            DynamicRangeProfiles.HLG10 in child.constraints,
+                            DynamicRangeProfiles.HLG10 in parent.constraints))) continue
                     add(VideoOption(size, false, fps, profile, codec.name, codec.mime, codec.bitrateRange,
-                        route, range, pipeline = pipeline, inputSize = input, main10 = codec.main10))
+                        route, range, pipeline = pipeline, inputSize = input, main10 = codec.main10,
+                        hlgInput = hlg && pipeline == VideoPipelineMode.CLEAN_GPU))
                 }
             }
             for ((size) in EncodedVideoLadder.candidates(clean.toList(), lens.activeArray)) {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -251,16 +253,18 @@ internal fun RotaryArcDial(
                         }
                     }
 
-                    dragCallback?.invoke(true)
-                    applyFraction(angleFraction(down.position, arcCenter, startDeg, sweepDeg))
+                    // End the same gesture even if the user switches tabs during a focus drag.
+                    val gesture = dragCallback
                     try {
+                        gesture?.invoke(true)
+                        applyFraction(angleFraction(down.position, arcCenter, startDeg, sweepDeg))
                         drag(down.id) { change ->
                             change.consume()
                             applyFraction(angleFraction(change.position, arcCenter, startDeg, sweepDeg))
                         }
                     } finally {
                         draggingFraction = null
-                        dragCallback?.invoke(false)
+                        gesture?.invoke(false)
                     }
                 }
             },
@@ -771,7 +775,7 @@ internal fun RadialLensArc(
                 }
             }
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -779,7 +783,7 @@ internal fun RadialLensArc(
                     val active = idx == selectedIndex
                     val enabled = enabledFlags.getOrElse(idx) { true }
                     val mid = (labels.size - 1) / 2f
-                    val lift = ((mid * mid) - (idx - mid) * (idx - mid)) * 3.5f
+                    val lift = (1f - (idx - mid) * (idx - mid) / (mid * mid).coerceAtLeast(1f)) * 12f
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(0, (-lift).dp.roundToPx()) }
@@ -818,10 +822,10 @@ internal fun RadialLensArc(
             modifier = Modifier
                 .padding(top = 4.dp)
                 .clickable(role = Role.Button, onClick = onDismiss)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .sizeIn(minWidth = 48.dp, minHeight = 36.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(IrisIcons.OpticalRings, contentDescription = "Close lens wheel", tint = IrisPalette.InkMuted, modifier = Modifier.size(16.dp))
+            Icon(IrisIcons.Close, contentDescription = "Close lens wheel", tint = IrisPalette.InkMuted, modifier = Modifier.size(16.dp))
         }
     }
 }

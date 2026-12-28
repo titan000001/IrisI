@@ -156,12 +156,10 @@ internal fun StartCreative(mode: CameraMode, ready: Boolean, send: (CameraIntent
 }
 
 @Composable
-internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) {
+internal fun CreativeOptions(state: CameraState, send: (CameraIntent) -> Unit) {
     val lens = state.activeLens ?: return
     val settings = state.creative
-    val phase = settings.phase
     val timelapse = state.mode == CameraMode.TIMELAPSE
-    val accent = if (timelapse) IrisPalette.Violet else IrisPalette.Amber
     if (timelapse) {
         TimelapseSettings(lens.timelapseOptions, settings, send)
     } else {
@@ -174,6 +172,14 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
             }
         }
     }
+}
+
+@Composable
+internal fun CreativeProgress(state: CameraState, send: (CameraIntent) -> Unit) {
+    val settings = state.creative
+    val phase = settings.phase
+    val timelapse = state.mode == CameraMode.TIMELAPSE
+    val accent = if (timelapse) IrisPalette.Violet else IrisPalette.Amber
     val seconds = settings.elapsedMs / 1000L
     val clock = String.format(Locale.ROOT, "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
     val status = when (phase) {
@@ -190,7 +196,6 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
             fontWeight = FontWeight.Medium,
         ),
     )
-    if (!settings.busy) return
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -204,7 +209,7 @@ internal fun CreativeControls(state: CameraState, send: (CameraIntent) -> Unit) 
         } else {
             if (active) IrisActionButton("Pause", enabled = settings.frames > 0, primary = false, description = "Pause light painting") {
                 send(CameraIntent.PauseLightPaint)
-            } else IrisActionButton("Resume", enabled = paused, primary = false, description = "Resume light painting") {
+            } else if (paused) IrisActionButton("Resume", primary = false, description = "Resume light painting") {
                 send(CameraIntent.StartLightPaint)
             }
             IrisActionButton("Save", enabled = (active || paused) && settings.frames > 0, primary = true, accent = IrisPalette.Cyan, description = "Save light painting") {

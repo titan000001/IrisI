@@ -115,7 +115,7 @@ internal fun ReviewButton(item: MediaLibraryItem, loader: MediaPreviewLoader, er
         if (bitmap != null) {
             Image(remember(bitmap) { bitmap.asImageBitmap() }, null, Modifier.fillMaxSize().orientedIcon(), contentScale = ContentScale.Crop)
         } else if (!image.loading) {
-            Text("VIEW", Modifier.orientedIcon(), style = MaterialTheme.typography.labelSmall.copy(color = Bench.Bone))
+            Text("VIEW", style = MaterialTheme.typography.labelSmall.copy(color = Bench.Bone))
         }
         if (badge != null) {
             Text(

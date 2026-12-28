@@ -6,6 +6,7 @@ sealed interface CameraIntent {
     data class SaveSettings(val value: AppSettings) : CameraIntent
     data object Start : CameraIntent
     data object Stop : CameraIntent
+    data object CancelSelfTimer : CameraIntent
     data class SwitchLens(val lensKey: String) : CameraIntent
     data class SetShowAllPhysicalLenses(val show: Boolean) : CameraIntent
     data class SetTelemetryExpanded(val expanded: Boolean) : CameraIntent
@@ -258,7 +259,11 @@ data class EncoderTelemetry(
     val sampleRate: Int? = null,
     val channels: Int? = null,
     val audioBitrate: Int? = null,
-)
+    /** Measured MP4 track end difference, positive when sound ends later. */
+    val audioEndDeltaUs: Long? = null,
+) {
+    val audioTimingWarning get() = audioEndDeltaUs?.let { kotlin.math.abs(it) > 250_000L } == true
+}
 
 data class VideoStatus(
     val settings: VideoSettings? = null,
@@ -274,6 +279,15 @@ data class VideoStatus(
 )
 
 enum class CaptureMode { RAW_DNG, CLEAN_JPEG, RAW_BURST }
+
+/** Try both readers first, then honor the user's format on single-reader devices. */
+internal fun LensCapabilities.stillStreamPlans(preferred: CaptureMode) = buildList {
+    if (rawSensorSupported && jpegSupported) add(true to true)
+    if (jpegSupported && preferred == CaptureMode.CLEAN_JPEG) add(false to true)
+    if (rawSensorSupported) add(true to false)
+    if (jpegSupported && preferred != CaptureMode.CLEAN_JPEG) add(false to true)
+    add(false to false)
+}
 
 object BurstOptions {
     val limits = listOf(null, 3, 5, 10, 20)
@@ -294,6 +308,7 @@ data class LongExposureProgress(val active: Boolean = false, val targetDurationN
 data class CaptureStatus(
     val mode: CaptureMode = CaptureMode.RAW_DNG,
     val availableModes: Set<CaptureMode> = emptySet(),
+    val outputSize: Dimensions? = null,
     val inFlight: Boolean = false,
     val bursting: Boolean = false,
     val burstFrameCount: Int = 0,
@@ -308,6 +323,15 @@ data class CaptureStatus(
     val error: String? = null,
 ) {
     val burstBracketSequence: List<Float> get() = BurstOptions.sequence(burstLimit, burstBracketEvStep)
+}
+
+/** A delayed shutter is valid only for the same ready lens and still format. */
+data class TimedStill(val lensKey: String, val format: CaptureMode) {
+    val command get() = if (format == CaptureMode.RAW_BURST) CameraIntent.StartBurst else CameraIntent.CaptureStill
+
+    fun validFor(state: CameraState) = state.mode == CameraMode.PHOTO && state.selectedKey == lensKey &&
+        state.capture.mode == format && format in state.capture.availableModes && !state.busy && !state.presetBusy &&
+        state.phase == CameraPhase.STREAMING && state.message == null
 }
 
 data class CameraState(

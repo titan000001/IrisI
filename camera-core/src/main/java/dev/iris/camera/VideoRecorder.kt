@@ -32,6 +32,7 @@ import java.io.File
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -82,13 +83,16 @@ internal class VideoRecorder(
             val realtime = sensor[Keys.SENSOR_INFO_TIMESTAMP_SOURCE] == Keys.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
             val offsetNs = if (realtime) System.nanoTime() - SystemClock.elapsedRealtimeNanos() else 0L
             val renderer = checkNotNull(captures.renderer)
+            val lastPreviewNs = AtomicLong()
             val plan = RenderPlan(
                 surface, preview, context.previewRotationDegrees(), option, input,
                 monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks },
                 cleanTimestampOffsetNs = if (Build.VERSION.SDK_INT < 33) offsetNs else 0L,
                 onStats = { gpu ->
+                    val ready = gpu.matchesOutput(option)
+                    if (ready) lastPreviewNs.set(System.nanoTime())
                     session.update { it.copy(gpu = gpu, logAccepted = if (option.profile == ColorProfile.LOG)
-                        gpu.profile == option.profile && gpu.pipeline == option.pipeline else null) }
+                        ready else null) }
                 },
             )
             render = try {
@@ -99,14 +103,21 @@ internal class VideoRecorder(
                 writer = P010Writer(input, option)
                 renderer.open(plan.copy(encoder = null, p010 = writer))
             }
-            val pipeline = Producers(map, preview, controls, render, publish, session)
+            // A camera result alone says nothing about the health of the preview or grade.
+            val pipeline = Producers(map, preview, controls, render, { frame ->
+                if (lastPreviewNs.get() != 0L) publish(frame)
+            }, session)
             producers = pipeline
             pipeline.open(lens, option, offsetNs)
             if (rotation.canDetectOrientation()) rotation.enable()
             ProAudioEngine(context, settings.audio).use { mic ->
                 pipeline.active.submit()
+                val submittedNs = System.nanoTime()
                 while (!session.requested) {
                     pipeline.active.poll()
+                    check(System.nanoTime() - maxOf(submittedNs, lastPreviewNs.get()) < 5_000_000_000L) {
+                        "Video renderer stopped producing frames"
+                    }
                     mic.poll(null) { levels -> session.update { it.copy(levels = levels) } }
                     delay(6)
                 }
@@ -182,14 +193,28 @@ internal class VideoRecorder(
                 pipeline.render.beginRecording()
                 val start = System.nanoTime()
                 Log.i(VERIFY, "Recording file=$filename rotation=$orientation")
-                try {
-                    while (!session.stopping && currentCoroutineContext().isActive) {
-                        fun pump() {
-                            tracks.drain()
-                            mic.poll(aac) { levels ->
-                                session.update { it.copy(levels = levels, elapsedMs = (System.nanoTime() - start) / 1_000_000) }
+                // The microphone reader continues through slow video frames. Catch up in
+                // bounded batches without starving video output or blocking on AAC input.
+                fun captureAudio(endUs: Long = Long.MAX_VALUE, reportLevels: Boolean = true) {
+                    val deadlineNs = System.nanoTime() + if (mic.backlogged) 16_000_000L else 8_000_000L
+                    repeat(8) { batch ->
+                        if (batch > 0) {
+                            if (mic.capturedUntilUs >= endUs || System.nanoTime() >= deadlineNs) return
+                        }
+                        val more = mic.poll(aac) { levels ->
+                            if (reportLevels) session.update {
+                                it.copy(levels = levels, elapsedMs = (System.nanoTime() - start) / 1_000_000)
                             }
                         }
+                        if (!more) return
+                    }
+                }
+                fun pump() {
+                    tracks.drain()
+                    captureAudio()
+                }
+                try {
+                    while (!session.stopping && currentCoroutineContext().isActive) {
                         val next = if (tracks.started) session.takeLens() else null
                         if (next != null) {
                             // Keep draining the one AAC/video pair while the HAL closes and reopens.
@@ -207,14 +232,14 @@ internal class VideoRecorder(
                         pump()
                         val elapsed = (System.nanoTime() - start) / 1_000_000
                         check(elapsed < 5000 || tracks.started) { "No encoded samples" }
-                        delay(4)
+                        delay(if (mic.backlogged) 1 else 4)
                     }
                 } catch (_: CancellationException) {
                     // Activity pause / surface loss. Finalize the current take before releasing the camera.
                 }
                 withContext(NonCancellable) {
                     session.stop()
-                    pipeline.current?.stop(tracks) { mic.poll(aac) {} }
+                    pipeline.current?.stop(tracks) { captureAudio(reportLevels = false) }
                     // Keep freeing codec buffers while EGL finishes the last queued swap.
                     val gpu = coroutineScope {
                         val final = async(Dispatchers.IO) { pipeline.render.endRecording() }
@@ -225,29 +250,34 @@ internal class VideoRecorder(
                         final.await()
                     }
                     Log.i(VERIFY, "GPU final file=$filename $gpu pairingDrops=${pipeline.current?.raw?.dropped ?: 0}")
-                    check(gpu.pipeline == option.pipeline && gpu.profile == option.profile && gpu.submitted > 0 &&
+                    check(gpu.matchesOutput(option) && gpu.submitted > 0 &&
                         gpu.baked == captures.looks.bakeFor(option.profile)) { "GPU output unconfirmed" }
                     verified = gpu.profile == ColorProfile.LOG
                     tracks.drain()
                     // Camera timestamps describe exposure, while PCM arrives after the HAL buffer delay.
-                    val endUs = gpu.lastTimestampNs / 1000 + 1_000_000L / option.fps
-                    withTimeoutOrNull(500) {
+                    val endUs = pipeline.render.lastEncodedNs / 1000 + 1_000_000L / option.fps
+                    withTimeoutOrNull(2500) {
                         while (mic.capturedUntilUs < endUs) {
-                            mic.poll(aac) {}
+                            captureAudio(endUs, reportLevels = false)
                             tracks.drain()
                             delay(2)
                         }
                     }
                     Log.i(VERIFY, "Audio tail deltaUs=${mic.capturedUntilUs - endUs}")
-                    mic.finish(aac)
                     video.signalEndOfInputStream()
                     val deadline = System.nanoTime() + 5_000_000_000L
+                    while (!mic.finish(aac)) {
+                        check(System.nanoTime() < deadline) { "AAC finish stalled" }
+                        tracks.drain()
+                        delay(2)
+                    }
                     while (!tracks.done) {
                         check(System.nanoTime() < deadline) { "Encoder EOS timeout" }
                         tracks.drain()
                         if (!tracks.done) delay(4)
                     }
                     check(tracks.started) { "No muxable samples" }
+                    tracks.endVideo(option.fps)
                     muxer.stop()
                 }
             } finally {
@@ -335,7 +365,7 @@ internal class VideoRecorder(
                 try {
                     Log.i(VERIFY, "Lens switch $label elapsedMs=${(System.nanoTime()-start)/1_000_000} " +
                         "path=$path target=${lens.key} ratio=${(option.route as? LensRoute.LogicalZoomRatio)?.ratio}")
-                    if (zoom && previous != null) {
+                    if (zoom) {
                         current = requests(previous.owner, previous.device, previous.camera, previous.target,
                             null, lens, option)
                     } else {
@@ -463,7 +493,6 @@ internal class VideoRecorder(
             val pts = render.lastEncodedNs
             if (firstDeltaUs == null && pts > baseline) firstDeltaUs = (pts - baseline) / 1000
             render.checkHealth()
-            raw?.poll()
             while (true) {
                 val pending = owner.results.tryReceive()
                 pending.exceptionOrNull()?.let { throw it }
@@ -505,6 +534,7 @@ internal class VideoRecorder(
                 }
                 if (!probing) publish(frame)
             }
+            raw?.poll()
             if (finishing || probing) return
             check(System.nanoTime() - lastFrame < 4_000_000_000L) { "No video capture result" }
             if (controls.value != previous) submit(recording)
@@ -552,6 +582,7 @@ private class Tracks(
     private val pending = ArrayList<Packet>()
     private var pendingBytes = 0
     private var baseUs: Long? = null
+    private var lastVideoUs = -1L
     var started = false
         private set
     val done get() = image.eos && sound.eos
@@ -611,8 +642,26 @@ private class Tracks(
 
     private fun write(track: Track, bytes: ByteBuffer, info: MediaCodec.BufferInfo) {
         info.presentationTimeUs -= checkNotNull(baseUs)
-        if (info.presentationTimeUs >= 0) muxer.writeSampleData(track.index, bytes, info)
+        if (info.presentationTimeUs < 0) return
+        if (track === image) {
+            lastVideoUs = maxOf(lastVideoUs, info.presentationTimeUs)
+            info.flags = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
+        }
+        muxer.writeSampleData(track.index, bytes, info)
     }
+
+    fun endVideo(fps: Int) {
+        check(done && lastVideoUs >= 0)
+        muxer.endVideoTrack(image.index, lastVideoUs + 1_000_000L / fps)
+    }
+}
+
+/** MP4 otherwise repeats the previous timestamp gap as the duration of the final frame.
+ * A stall or camera switch immediately before Stop must not extend the clip by that gap. */
+internal fun MediaMuxer.endVideoTrack(index: Int, endUs: Long) {
+    val end = MediaCodec.BufferInfo().apply { set(0, 0, endUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM) }
+    writeSampleData(index, ByteBuffer.allocateDirect(1), end)
+    Log.i(VERIFY, "MP4 video endUs=$endUs")
 }
 
 /** Invalid takes never become gallery items. On Android 9 use an atomic same-directory rename. */

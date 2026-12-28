@@ -89,7 +89,7 @@ private fun CameraMode.shortLabel() = when (this) {
  * Filtered strictly to modes supported by the active lens.
  */
 @Composable
-internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, enabled: Boolean, send: (CameraIntent) -> Unit) {
+internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, send: (CameraIntent) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -111,7 +111,6 @@ internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, enabled: 
                 IrisSegmentItem(
                     label = choice.shortLabel(),
                     selected = active,
-                    enabled = enabled,
                     description = choice.name,
                     compact = true,
                     minWidthDp = 62,
@@ -132,6 +131,17 @@ internal fun Pill(
     open: () -> Unit,
 ) {
     IrisPillButton(title = title, value = value, enabled = enabled, highlight = highlight, badge = badge, onClick = open)
+}
+
+internal fun VideoStatus.profileLabel() = when (settings?.option?.profile) {
+    ColorProfile.REC_709 -> "709"
+    ColorProfile.HLG_10BIT -> "HLG"
+    ColorProfile.LOG -> when (logAccepted) {
+        true -> "SLOG3"
+        false -> "SLOG3!"
+        null -> "SLOG3…"
+    }
+    null -> "—"
 }
 
 private enum class Picker(val title: String) {
@@ -170,15 +180,7 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
         IrisPillButton(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
             picker = Picker.BITRATE
         }
-        val profile = when (option.profile) {
-            ColorProfile.REC_709 -> "709"
-            ColorProfile.HLG_10BIT -> "HLG"
-            ColorProfile.LOG -> when (status.logAccepted) {
-                true -> "SLOG3"
-                false -> "SLOG3!"
-                null -> "SLOG3…"
-            }
-        }
+        val profile = status.profileLabel()
         IrisPillButton(
             Picker.PROFILE.title,
             profile,
@@ -197,7 +199,13 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
             when (page) {
                 Picker.SIZE -> sizes.forEach {
                     val name = (if (it.openGate) "OPEN GATE " else "") + it.size.label()
-                    Choice(name, it.size == option.size) { choose(CameraIntent.SetVideoSize(it.size)) }
+                    val matching = options.filter { candidate -> candidate.size == it.size }
+                    val note = when {
+                        matching.none { candidate -> candidate.profile == option.profile } -> "Changes profile"
+                        matching.none { candidate -> candidate.profile == option.profile && candidate.fps == option.fps } -> "Changes frame rate"
+                        else -> null
+                    }
+                    Choice(name, it.size == option.size, note) { choose(CameraIntent.SetVideoSize(it.size)) }
                 }
                 Picker.FPS -> rates.forEach { rate ->
                     val note = if ((option.profile to rate) !in combinations) "Changes profile" else null
@@ -376,7 +384,6 @@ internal fun RecordingClock(status: VideoStatus) {
     else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     Row(
         modifier = Modifier
-            .orientedIcon()
             .embossedSurface(
                 fill = IrisPalette.GlassFill,
                 borderColor = if (recording) IrisPalette.Coral.copy(alpha = 0.7f) else IrisPalette.Border,
@@ -433,6 +440,10 @@ internal fun VideoStatus.readout(): String? = buildList {
             output.sampleRate?.khz(), output.channels?.let { "$it ch" }, output.audioBitrate?.kbps(),
         )
         if (audio.isNotEmpty()) add(audio.joinToString(" · "))
+        output.audioEndDeltaUs?.let { delta ->
+            val direction = if (delta < 0) "earlier" else "later"
+            if (output.audioTimingWarning) add("Audio ends " + kotlin.math.abs(delta) / 1000 + " ms $direction than video")
+        }
     }
     if (phase == RecordingPhase.IDLE && error == null) lastSavedPath?.let { add("Saved ${it.substringAfterLast('/')}") }
 }.takeIf { it.isNotEmpty() }?.joinToString("\n")

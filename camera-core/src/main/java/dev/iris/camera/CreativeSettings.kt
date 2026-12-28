@@ -18,27 +18,36 @@ internal fun LensCapabilities.supports(mode: CameraMode) = when (mode) {
     CameraMode.LIGHT_PAINT -> lightPaintSizes.isNotEmpty()
 }
 
+internal val VideoOption.timelapseProfile get() =
+    if (profile == ColorProfile.LOG) TimelapseProfile.LOG_10BIT else TimelapseProfile.REC_709
+
 internal fun VideoOption.matches(settings: CreativeStatus) = fps == settings.timelapseOutputFps &&
-    (profile == ColorProfile.LOG) == (settings.timelapseProfile == TimelapseProfile.LOG_10BIT)
+    timelapseProfile == settings.timelapseProfile
 
 internal fun CreativeStatus.admit(option: VideoOption?) = if (option == null) this else copy(
     timelapseOutputFps = option.fps,
     timelapseBitrate = timelapseBitrate.coerceIn(option.bitrateRange),
-    timelapseProfile = if (option.profile == ColorProfile.LOG) TimelapseProfile.LOG_10BIT else TimelapseProfile.REC_709,
+    timelapseProfile = option.timelapseProfile,
 )
 
-internal fun CreativeStatus.configure(intent: CameraIntent.Creative, lens: LensCapabilities?): CreativeStatus {
-    if (busy) return this
+internal fun CreativeStatus.configure(intent: CameraIntent.Creative, mode: CameraMode, lens: LensCapabilities?): CreativeStatus {
+    if (busy || lens == null) return this
+    if (mode == CameraMode.LIGHT_PAINT && intent is CameraIntent.SetLightPaintBlend) {
+        return copy(lightPaintBlendMode = intent.blend)
+    }
+    if (mode != CameraMode.TIMELAPSE) return this
+    val options = lens.timelapseOptions
     return when (intent) {
         is CameraIntent.SetTimelapseInterval -> if (intent.ms in CreativeStatus.intervals)
             copy(timelapseIntervalMs = intent.ms) else this
-        is CameraIntent.SetTimelapseFps -> if (intent.fps in CreativeStatus.rates)
-            copy(timelapseOutputFps = intent.fps) else this
-        is CameraIntent.SetTimelapseProfile -> copy(timelapseProfile = intent.profile)
-        is CameraIntent.SetTimelapseBitrate -> lens?.timelapseOptions?.firstOrNull {
-            it.matches(this)
-        }?.let { copy(timelapseBitrate = intent.bps.coerceIn(it.bitrateRange)) } ?: this
-        is CameraIntent.SetLightPaintBlend -> copy(lightPaintBlendMode = intent.blend)
+        is CameraIntent.SetTimelapseFps -> admit(options.firstOrNull {
+            it.fps == intent.fps && it.timelapseProfile == timelapseProfile
+        })
+        is CameraIntent.SetTimelapseProfile -> admit(options.filter { it.timelapseProfile == intent.profile }
+            .minByOrNull { kotlin.math.abs(it.fps - timelapseOutputFps) })
+        is CameraIntent.SetTimelapseBitrate -> options.firstOrNull { it.matches(this) }?.let {
+            copy(timelapseBitrate = intent.bps.coerceIn(it.bitrateRange))
+        } ?: this
         else -> this
     }
 }

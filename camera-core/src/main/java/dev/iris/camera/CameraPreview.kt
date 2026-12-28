@@ -81,8 +81,7 @@ internal class CameraPreview(
                 // Rebuild from the template to remove stale gains, regions and sensor keys on AUTO.
                 val builder = requests.builder(device, CameraDevice.TEMPLATE_PREVIEW, next).apply {
                     addTarget(target)
-                    if (route is LensRoute.LogicalZoomRatio) {
-                        check(Build.VERSION.SDK_INT >= 30)
+                    if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
                         set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
                     }
                 }
@@ -194,12 +193,7 @@ internal class CameraPreview(
         owner: Owner, device: CameraDevice, surface: Surface, route: LensRoute,
         lens: LensCapabilities, preview: PreviewSpec,
     ): CameraCaptureSession {
-        val plans = buildList {
-            if (lens.rawSensorSupported && lens.jpegSupported) add(true to true)
-            if (lens.rawSensorSupported) add(true to false)
-            if (lens.jpegSupported) add(false to true)
-            add(false to false)
-        }
+        val plans = lens.stillStreamPlans(captures.preferredCapture.mode)
         for ((raw, jpeg) in plans) {
             currentCoroutineContext().ensureActive()
             check(surface.isValid) { "Preview surface lost" }

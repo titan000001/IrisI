@@ -106,7 +106,7 @@ private fun <T> Select(
     SettingRow(label, Modifier.clickable(role = Role.Button) { open = true }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = (if (value in options) format(value) else "Choose").uppercase(Locale.ROOT),
+                text = format(value).uppercase(Locale.ROOT),
                 style = MaterialTheme.typography.labelMedium.copy(color = IrisPalette.Cyan),
             )
             Icon(IrisIcons.ChevronRight, contentDescription = null, tint = IrisPalette.InkMuted, modifier = Modifier.size(16.dp))
@@ -143,49 +143,62 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
             val lens = state.activeLens ?: return@Column
             val caps = lens.video
             val video = caps.options
+            val defaults = remember(s, caps) { s.videoFor(caps) }
+            val stills = CaptureMode.entries.filter {
+                if (state.mode == CameraMode.PHOTO) it in state.capture.availableModes
+                else if (it == CaptureMode.CLEAN_JPEG) lens.jpegSupported else lens.rawSensorSupported
+            }
+            val defaultStill = s.stillFor(stills)
+            if ((defaultStill != null && defaultStill != s.still) || defaults?.let {
+                    it.option.pipeline != s.pipeline || it.option.profile != s.profile || it.bitrate != s.bitrate ||
+                        it.audio.source != s.mic || it.audio.sampleRate != s.rate || it.audio.bitrate != s.audioBitrate
+                } == true) {
+                Text("Showing the closest supported defaults for this lens. Your saved preferences are retained.",
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.InkMuted))
+            }
 
             SectionCard("01", "Capture & storage") {
-                if (video.isNotEmpty()) {
+                if (defaults != null) {
                     Select("Default capture mode", s.mode, listOf(CameraMode.PHOTO, CameraMode.VIDEO)) {
                         save(s.copy(mode = it))
                     }
                     RowDivider()
                 }
-                val stills = CaptureMode.entries.filter {
-                    if (state.mode == CameraMode.PHOTO) it in state.capture.availableModes
-                    else if (it == CaptureMode.CLEAN_JPEG) lens.jpegSupported else lens.rawSensorSupported
-                }
-                Select("Default still format", s.still, stills, { when (it) {
+                if (defaultStill != null) {
+                    Select("Default still format", defaultStill, stills, { when (it) {
                     CaptureMode.RAW_DNG -> "DNG"
                     CaptureMode.CLEAN_JPEG -> "JPEG"
                     CaptureMode.RAW_BURST -> "BURST"
-                } }) { save(s.copy(still = it)) }
-                RowDivider()
+                    } }) { save(s.copy(still = it)) }
+                    RowDivider()
+                }
                 Select("Self-timer", s.selfTimerSec, listOf(0, 2, 5, 10), { if (it == 0) "Off" else "${it}s" }) {
                     save(s.copy(selfTimerSec = it))
                 }
-                if (lens.jpegSupported) {
+                if (CaptureMode.CLEAN_JPEG in stills || lens.lightPaintSizes.isNotEmpty()) {
                     RowDivider()
                     Select("JPEG quality", s.jpegQuality, listOf(90, 95, 98, 100), { "$it%" }) {
                         save(s.copy(jpegQuality = it))
                     }
                 }
-                val choices = video.filter { it.pipeline == s.pipeline }.ifEmpty { video }
-                RowDivider()
-                Select("Default video pipeline", s.pipeline, video.map { it.pipeline }.distinct(), {
-                    it.label(video.any { option -> option.pipeline == it && option.main10 })
-                }) {
-                    save(s.copy(pipeline = it))
+                if (defaults != null) {
+                    val option = defaults.option
+                    val choices = video.filter { it.pipeline == option.pipeline }
+                    RowDivider()
+                    Select("Default video pipeline", option.pipeline, video.map { it.pipeline }.distinct(), {
+                        it.label(video.any { candidate -> candidate.pipeline == it && candidate.main10 })
+                    }) { save(s.copy(pipeline = it)) }
+                    RowDivider()
+                    Select("Default profile", option.profile, choices.map { it.profile }.distinct(), { when (it) {
+                        ColorProfile.REC_709 -> "Rec.709"
+                        ColorProfile.LOG -> "S-Log3 10-bit"
+                        ColorProfile.HLG_10BIT -> "HLG 10-bit"
+                    } }) { save(s.copy(profile = it)) }
+                    RowDivider()
+                    val rates = (option.bitratePresets + defaults.bitrate).distinct().sorted()
+                    Select("Default video bitrate", defaults.bitrate, rates, { it.mbps() }) { save(s.copy(bitrate = it)) }
                 }
-                RowDivider()
-                Select("Default profile", s.profile, choices.map { it.profile }.distinct(), { when (it) {
-                    ColorProfile.REC_709 -> "Rec.709"
-                    ColorProfile.LOG -> "S-Log3 10-bit"
-                    ColorProfile.HLG_10BIT -> "HLG 10-bit"
-                } }) { save(s.copy(profile = it)) }
-                val rates = choices.filter { it.profile == s.profile }.ifEmpty { choices }.flatMap { it.bitratePresets }
-                RowDivider()
-                Select("Default video bitrate", s.bitrate, rates.distinct().sorted(), { it.mbps() }) { save(s.copy(bitrate = it)) }
             }
 
             SectionCard("02", "Controls & feedback") {
@@ -254,14 +267,14 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                 }
             }
 
-            if (video.isNotEmpty()) {
+            if (defaults != null) {
                 val audio = caps.audio
                 SectionCard("05", "Pro audio") {
-                    Select("Microphone", s.mic, audio.sources) { save(s.copy(mic = it)) }
+                    Select("Microphone", defaults.audio.source, audio.sources) { save(s.copy(mic = it)) }
                     RowDivider()
-                    Select("Sample rate", s.rate, audio.sampleRates, { "${it / 1000.0} kHz" }) { save(s.copy(rate = it)) }
+                    Select("Sample rate", defaults.audio.sampleRate, audio.sampleRates, { "${it / 1000.0} kHz" }) { save(s.copy(rate = it)) }
                     RowDivider()
-                    Select("Audio bitrate", s.audioBitrate, audio.bitrates, { "${it / 1000} kbps" }) { save(s.copy(audioBitrate = it)) }
+                    Select("Audio bitrate", defaults.audio.bitrate, audio.bitrates, { "${it / 1000} kbps" }) { save(s.copy(audioBitrate = it)) }
                 }
             }
 
@@ -270,7 +283,11 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                     if (idx > 0) RowDivider()
                     val id = item.physicalId ?: item.key
                     val raw = if (item.rawSensorSupported) "RAW" else "NO RAW"
-                    val depth = if (item.video.options.any { it.main10 }) "10-BIT" else "8-BIT"
+                    val depth = when {
+                        item.video.options.isEmpty() -> "NO VIDEO"
+                        item.video.options.any { it.main10 } -> "10-BIT"
+                        else -> "8-BIT"
+                    }
                     val live = if (lens.key == item.key) " · ACTIVE" else ""
                     Text(
                         "${item.facing} · ID $id · $raw · $depth$live",

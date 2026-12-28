@@ -46,12 +46,16 @@ data class AppSettings(
         rate in listOf(44_100, 48_000) && audioBitrate in 128_000..320_000 &&
         selfTimerSec in listOf(0, 2, 5, 10) && jpegQuality in 85..100
 
-    internal fun videoFor(caps: VideoCapabilities): VideoSettings? {
+    /** Resolve defaults for this lens without overwriting preferences for other lenses. */
+    fun videoFor(caps: VideoCapabilities): VideoSettings? {
         val available = caps.options.filter { it.pipeline == pipeline }.ifEmpty { caps.options }
         val matching = available.filter { it.profile == profile }.ifEmpty { available }
         val base = caps.copy(options = matching).resolve(null) ?: return null
         return caps.resolve(base.copy(bitrate = bitrate, audio = AudioSettings(mic, null, rate, audioBitrate)))
     }
+
+    fun stillFor(available: Collection<CaptureMode>): CaptureMode? =
+        still.takeIf { it in available } ?: CaptureMode.entries.firstOrNull { it in available }
 }
 
 /** Sync the complete JSON before renaming it on the same volume. A failed write leaves the old file intact. */

@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -41,8 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -77,6 +79,7 @@ import dev.iris.camera.CameraTelemetry
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.CaptureStatus
 import dev.iris.camera.Dimensions
+import dev.iris.camera.ColorProfile
 import dev.iris.camera.Facing
 import dev.iris.camera.LensCapabilities
 import dev.iris.camera.MediaPreviewLoader
@@ -84,9 +87,30 @@ import dev.iris.camera.MeteringPoint
 import dev.iris.camera.PreviewSpec
 import dev.iris.camera.RecordingPhase
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+@Composable
+fun CameraAccessRequired(settingsOnly: Boolean, onRequest: () -> Unit) {
+    IrisTheme {
+        Column(
+            Modifier.fillMaxSize().background(IrisPalette.Void).safeDrawingPadding()
+                .verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            Text("Camera access required", style = MaterialTheme.typography.titleLarge, color = IrisPalette.Ink)
+            Text(
+                if (settingsOnly) "Open Permissions and allow Camera to use the viewfinder."
+                else "Allow camera access to preview the scene and capture photos and video.",
+                color = IrisPalette.InkSecondary, textAlign = TextAlign.Center,
+            )
+            IrisActionButton(if (settingsOnly) "Open app settings" else "Allow camera", onClick = onRequest)
+        }
+    }
+}
 
 @Composable
 fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader? = null) {
@@ -104,18 +128,75 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
         val video = state.mode == CameraMode.VIDEO
-        val idle = state.video.phase == RecordingPhase.IDLE && !state.capture.inFlight && !state.capture.bursting
-        var lutPreview by remember(state.selectedKey, state.mode, idle) { mutableStateOf<LutPreviewSession?>(null) }
+        var lutPreview by remember(state.selectedKey, state.mode, state.setupAvailable) { mutableStateOf<LutPreviewSession?>(null) }
         val previewingLut = lutPreview != null
+        var active by remember(state.selectedKey, state.mode, state.busy, state.countdownSec != null, state.video.phase) {
+            mutableStateOf<FinderPanel?>(FinderPanel.Telemetry.takeIf { state.telemetryExpanded && state.setupAvailable })
+        }
+        // Preset loading can temporarily block setup. Only explicit actions change the HUD state.
+        LaunchedEffect(state.telemetryExpanded, state.setupAvailable) {
+            if (state.telemetryExpanded && state.setupAvailable && active == null) active = FinderPanel.Telemetry
+            if (!state.telemetryExpanded && active == FinderPanel.Telemetry) active = null
+        }
+        fun show(next: FinderPanel?) {
+            active = next
+            val expand = next == FinderPanel.Telemetry && state.setupAvailable
+            if (state.telemetryExpanded != expand) onIntent(CameraIntent.SetTelemetryExpanded(expand))
+        }
+        fun select(next: FinderPanel) = show(active.toggle(next))
+        fun dismiss() = show(null)
+        val dismissCurrent by rememberUpdatedState { dismiss() }
+        fun dispatch(intent: CameraIntent) {
+            when (intent) {
+                is CameraIntent.SwitchLens, is CameraIntent.SetMode, is CameraIntent.ApplyPreset,
+                is CameraIntent.SetShowAllPhysicalLenses, CameraIntent.RefreshLatestMedia,
+                CameraIntent.StartRecording, CameraIntent.CaptureStill, CameraIntent.StartBurst,
+                CameraIntent.StartLightPaint, CameraIntent.StartTimelapse -> dismiss()
+                is CameraIntent.SetCaptureMode -> if (intent.mode != CaptureMode.RAW_BURST) dismiss()
+                else -> Unit
+            }
+            onIntent(intent)
+        }
+        fun compare(holding: Boolean) {
+            val current = lutPreview ?: return
+            if (current.comparing == holding || current.selectedLut == null) return
+            lutPreview = current.copy(comparing = holding)
+            if (holding) onIntent(CameraIntent.SelectLut(null)) else current.restoreSelection(onIntent)
+        }
+        fun cancelPreview() {
+            val session = lutPreview ?: return
+            lutPreview = null
+            session.copy(selectedLut = session.initialLut, selectedBake = session.initialBake).restoreSelection(onIntent)
+        }
+        BackHandler(enabled = active != null || previewingLut) {
+            if (previewingLut) cancelPreview() else dismiss()
+        }
         val issue = when (state.mode) {
             CameraMode.PHOTO -> state.capture.error
             CameraMode.VIDEO -> state.video.error
             else -> state.creative.error
         }
         val errors = listOfNotNull(state.message, issue, state.lookError, state.presetError, state.galleryError, state.settingsError)
+        val warningClip = state.video.lastSavedPath?.takeIf {
+            video && state.video.phase == RecordingPhase.IDLE && state.video.actual?.audioTimingWarning == true
+        }
+        var showTimingWarning by remember(warningClip) { mutableStateOf(warningClip != null) }
+        LaunchedEffect(warningClip) {
+            if (warningClip != null) {
+                delay(6_000)
+                showTimingWarning = false
+            }
+        }
         val status = buildList {
             addAll(errors)
-            if (state.telemetryExpanded) {
+            if (showTimingWarning && active != FinderPanel.Telemetry) {
+                add("Video saved · Check audio sync in playback")
+            }
+            if (video && state.video.settings?.option?.profile == ColorProfile.LOG && state.video.logAccepted != true &&
+                active != FinderPanel.Telemetry && state.phase == CameraPhase.STREAMING) {
+                add(if (state.video.logAccepted == false) "S-Log3 unavailable · choose another profile" else "Waiting for S-Log3 preview")
+            }
+            if (active == FinderPanel.Telemetry) {
                 state.telemetry?.readout(lens)?.let { add(it) }
                 if (video) state.video.readout()?.let { add(it) }
                 if (state.mode.creative) state.creative.lastSavedPath?.let { add("Saved ${it.substringAfterLast('/')}") }
@@ -124,23 +205,23 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
         }.joinToString("\n")
         Box(Modifier.fillMaxSize().padding(end = if (previewingLut) 0.dp else panel), contentAlignment = Alignment.Center) {
             state.preview?.let { Preview(it, state, onIntent) }
+            if (active != null) {
+                // Consume the dismissal tap even on a lens without metering regions.
+                Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { dismissCurrent() } })
+            }
             val activeSession = lutPreview
-            if (activeSession != null && activeSession.selectedLut != null) {
-                Box(
-                    Modifier.matchParentSize().pointerInput(activeSession.selectedLut) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            lutPreview = activeSession.copy(comparing = true)
-                            onIntent(CameraIntent.SelectLut(null))
+            if (activeSession != null) {
+                Box(Modifier.matchParentSize().pointerInput(activeSession.selectedLut) {
+                    awaitEachGesture {
+                        awaitFirstDown().consume()
+                        compare(true)
+                        try {
                             waitForUpOrCancellation()
-                            val current = lutPreview
-                            if (current != null) {
-                                lutPreview = current.copy(comparing = false)
-                                onIntent(CameraIntent.SelectLut(current.selectedLut))
-                            }
+                        } finally {
+                            compare(false)
                         }
-                    },
-                )
+                    }
+                })
             }
         }
         val activeSession = lutPreview
@@ -148,13 +229,9 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
                 LutPreviewTopBar(
                     session = activeSession,
-                    onCancel = {
-                        onIntent(CameraIntent.SelectLut(activeSession.initialLut))
-                        if (activeSession.initialLut != null) onIntent(CameraIntent.SetLutBakeIn(activeSession.initialBake))
-                        lutPreview = null
-                    },
+                    onCancel = ::cancelPreview,
                     onApply = {
-                        if (activeSession.comparing) onIntent(CameraIntent.SelectLut(activeSession.selectedLut))
+                        compare(false)
                         lutPreview = null
                     },
                 )
@@ -162,20 +239,22 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     state = state,
                     session = activeSession,
                     onSelect = { lut ->
-                        lutPreview = activeSession.copy(selectedLut = lut, comparing = false)
-                        onIntent(CameraIntent.SelectLut(lut))
+                        val bake = if (lut == activeSession.selectedLut) activeSession.selectedBake else state.preferences.bake
+                        val next = activeSession.copy(selectedLut = lut, selectedBake = lut != null && bake, comparing = false)
+                        lutPreview = next
+                        next.restoreSelection(onIntent)
                     },
-                    onCompareChange = { holding ->
-                        lutPreview = activeSession.copy(comparing = holding)
-                        onIntent(CameraIntent.SelectLut(if (holding) null else activeSession.selectedLut))
+                    onCompareChange = ::compare,
+                    onToggleBake = { bake ->
+                        lutPreview = activeSession.copy(selectedBake = bake)
+                        onIntent(CameraIntent.SetLutBakeIn(bake))
                     },
-                    onToggleBake = { bake -> onIntent(CameraIntent.SetLutBakeIn(bake)) },
                     onImportSingle = {
-                        lutPreview = null
+                        cancelPreview()
                         onIntent(CameraIntent.PickLut)
                     },
                     onImportBatch = {
-                        lutPreview = null
+                        cancelPreview()
                         onIntent(CameraIntent.PickLuts)
                     },
                 )
@@ -184,26 +263,23 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
         }
         Column(Modifier.fillMaxSize().padding(end = panel), horizontalAlignment = Alignment.CenterHorizontally) {
             if (lens != null) {
-                StatusBar(state, onIntent)
-                MonitoringToolbar(state.monitoring, state.gpuAvailable, state.deviceLevel != null, onIntent)
-                if ((video || state.gpuAvailable) && !state.mode.creative) {
-                    LookPills(state, onIntent) {
-                        lutPreview = LutPreviewSession(
-                            initialLut = state.activeLut,
-                            initialBake = state.lutBakeIn,
-                            selectedLut = state.activeLut,
-                        )
+                StatusBar(state, active == FinderPanel.Telemetry, { select(FinderPanel.Telemetry) }, ::dismiss, ::dispatch)
+                if (state.liveAdjustments || state.creative.busy) {
+                    ViewfinderTools(state, active, ::select, ::dispatch) {
+                        dismiss()
+                        lutPreview = LutPreviewSession(state.activeLut, state.lutBakeIn, state.activeLut)
                     }
                 }
             }
-            if (video && lens != null) VideoPills(lens.video, state.video, onIntent)
             Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                val histogram = state.histogram?.takeIf { state.monitoring.showHistogram && state.gpuAvailable }
+                val histogram = state.histogram?.takeIf {
+                    state.monitoring.showHistogram && state.gpuAvailable && status.isEmpty() && state.countdownSec == null
+                }
                 if (histogram != null) LiveHistogram(histogram, Modifier.align(Alignment.TopEnd))
                 if (status.isNotBlank()) {
                     Box(
                         modifier = Modifier
-                            .padding(end = if (histogram != null) 146.dp else 0.dp)
+                            .heightIn(max = 174.dp)
                             .embossedSurface(
                                 fill = if (errors.isEmpty()) IrisPalette.GlassFill else Color(0xE026121A),
                                 borderColor = if (errors.isEmpty()) IrisPalette.BorderStrong else IrisPalette.Coral,
@@ -266,20 +342,29 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     }
                 }
             }
-            if (video) AudioMeter(state.video.levels)
-            LensSelector(state, onIntent)
-            if (!landscape) Controls(state, onIntent, mediaLoader)
+            Box {
+                if (video) AudioMeter(state.video.levels)
+            }
+            if (state.liveAdjustments) LensSelector(state, active == FinderPanel.Lenses, { select(FinderPanel.Lenses) }, ::dispatch)
+            if (!landscape) Controls(state, ::dispatch, mediaLoader, active, ::select, ::dismiss)
         }
         if (landscape) {
             Column(Modifier.width(panel).align(Alignment.CenterEnd)) {
-                Controls(state, onIntent, mediaLoader)
+                Controls(state, ::dispatch, mediaLoader, active, ::select, ::dismiss)
             }
         }
     }
 }
 
 @Composable
-private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?) {
+private fun Controls(
+    state: CameraState,
+    onIntent: (CameraIntent) -> Unit,
+    mediaLoader: MediaPreviewLoader?,
+    active: FinderPanel?,
+    select: (FinderPanel) -> Unit,
+    dismiss: () -> Unit,
+) {
     val lens = state.activeLens ?: return
     val streaming = state.phase == CameraPhase.STREAMING
     val captures = supportedCaptureModes(lens, state.capture)
@@ -296,9 +381,11 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, media
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (streaming && !state.mode.creative) {
+            if (streaming && !state.mode.creative && state.liveAdjustments) {
                 ManualStrip(
                     lens = lens,
+                    selected = active as? FinderPanel.Manual,
+                    select = select,
                     controls = state.controls,
                     capture = state.telemetry?.capture,
                     gpuAvailable = state.gpuAvailable,
@@ -307,20 +394,24 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, media
                 )
             }
             val modes = CameraMode.entries.filter { it == state.mode || lens.supportsMode(it, state.gpuAvailable) }
-            if (modes.size > 1) {
-                ModeSwitcher(state.mode, modes, !state.busy && !state.presetBusy, onIntent)
-            }
-            if (streaming && state.mode == CameraMode.PHOTO) {
-                val supportsAeb = if (state.controls.manualExposure) lens.supportsManualExposure else lens.supportsEv
-                CaptureOptions(captures, state.capture, supportsAeb, onIntent)
+            if (modes.size > 1 && state.setupAvailable && active !is FinderPanel.Manual) {
+                ModeSwitcher(state.mode, modes, onIntent)
             }
         }
-        if (state.mode.creative) CreativeControls(state, onIntent)
-        if (!state.mode.creative || !state.creative.busy) {
-            ShutterRow(state, onIntent, mediaLoader) {
+        if (state.mode.creative && state.creative.busy) {
+            CreativeProgress(state, onIntent)
+        } else {
+            ShutterRow(state, onIntent, mediaLoader, dismiss) {
                 val ready = streaming && state.message == null && !state.presetBusy
                 when (state.mode) {
-                    CameraMode.PHOTO -> if (captures.isNotEmpty()) PhotoShutter(state.capture, captures, ready, manualActive, onIntent)
+                    CameraMode.PHOTO -> when {
+                        state.countdownSec != null -> IrisActionButton("Cancel", icon = IrisIcons.Close, primary = false,
+                            description = "Cancel self-timer") {
+                            onIntent(CameraIntent.CancelSelfTimer)
+                        }
+                        captures.isNotEmpty() -> PhotoShutter(state.capture, captures, ready, manualActive, onIntent)
+                        streaming -> Text("Preview only", style = MaterialTheme.typography.labelMedium.copy(color = IrisPalette.InkMuted))
+                    }
                     CameraMode.VIDEO -> VideoShutter(state.video, ready, onIntent)
                     else -> StartCreative(state.mode, ready, onIntent)
                 }
@@ -341,7 +432,7 @@ private val CaptureMode.label: String get() = when (this) {
     CaptureMode.RAW_BURST -> "BURST"
 }
 
-private fun supportedCaptureModes(lens: LensCapabilities, status: CaptureStatus) =
+internal fun supportedCaptureModes(lens: LensCapabilities, status: CaptureStatus) =
     CaptureMode.entries.filter { mode ->
         mode in status.availableModes && when (mode) {
             CaptureMode.RAW_DNG, CaptureMode.RAW_BURST -> lens.rawSensorSupported
@@ -350,7 +441,7 @@ private fun supportedCaptureModes(lens: LensCapabilities, status: CaptureStatus)
     }
 
 @Composable
-private fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supportsAeb: Boolean, send: (CameraIntent) -> Unit) {
+internal fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supportsAeb: Boolean, send: (CameraIntent) -> Unit) {
     if (modes.isEmpty()) return
     val busy = status.bursting || status.inFlight
     val burstMode = status.mode == CaptureMode.RAW_BURST
@@ -515,26 +606,28 @@ private fun ShutterRow(
     state: CameraState,
     send: (CameraIntent) -> Unit,
     mediaLoader: MediaPreviewLoader?,
+    dismiss: () -> Unit,
     shutter: @Composable () -> Unit,
 ) {
     val still = state.capture
     val busy = state.busy
-    var presetsOpen by remember(state.mode, busy) { mutableStateOf(false) }
+    var presetsOpen by remember(state.mode, busy, state.countdownSec != null) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp).sizeIn(minHeight = 82.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             val item = state.latestMedia
-            if (!busy && item != null && mediaLoader != null) ReviewButton(item, mediaLoader, state.galleryError, send)
+            if (state.setupAvailable && item != null && mediaLoader != null) ReviewButton(item, mediaLoader, state.galleryError, send)
             else if (still.bursting || (still.inFlight && still.mode == CaptureMode.RAW_BURST)) {
-                Text("${still.burstFrameCount} SAVED", Modifier.orientedIcon(),
+                Text("${still.burstFrameCount} SAVED",
                     style = MaterialTheme.typography.labelLarge.copy(color = IrisPalette.Amber))
             }
         }
         shutter()
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             when {
+                state.countdownSec != null -> Unit
                 busy && state.mode == CameraMode.VIDEO -> RecordingClock(state.video)
                 busy -> {
                     val caption = when {
@@ -542,7 +635,7 @@ private fun ShutterRow(
                         still.mode == CaptureMode.RAW_BURST -> "FINISHING"
                         else -> "CAPTURING"
                     }
-                    Text(caption, Modifier.orientedIcon(),
+                    Text(caption,
                         style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Amber, textAlign = TextAlign.Center))
                 }
                 else -> SquircleHudButton(
@@ -552,7 +645,10 @@ private fun ShutterRow(
                     enabled = !state.presetBusy && state.phase == CameraPhase.STREAMING,
                     accent = IrisPalette.Violet,
                     size = 48.dp,
-                ) { presetsOpen = true }
+                ) {
+                    dismiss()
+                    presetsOpen = true
+                }
             }
         }
     }
@@ -591,17 +687,18 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
     val (w, h) = spec.framing
     val ratio = if (swap) h.toFloat() / w else w.toFloat() / h
     Box(Modifier.aspectRatio(ratio)) {
-        key(size) {
-            AndroidView(
-                factory = { context -> PreviewSurface(context, size) { send(it) } },
-                modifier = Modifier.matchParentSize(),
-                onReset = null,
-                onRelease = { it.dispose() },
-            )
-        }
+        // Keep the host attached across output changes. SessionEngine waits for the
+        // actual buffer dimensions reported by surfaceChanged before opening the camera.
+        AndroidView(
+            factory = { context -> PreviewSurface(context) { send(it) } },
+            modifier = Modifier.matchParentSize(),
+            onReset = null,
+            onRelease = { it.dispose() },
+            update = { it.resize(size) },
+        )
         val lens = state.activeLens ?: return@Box
         MonitoringOverlays(state.monitoring, state.deviceLevel, state.uiRotationDegrees, Modifier.matchParentSize())
-        if (state.mode.creative) return@Box
+        if (state.mode.creative || !state.liveAdjustments) return@Box
         val controls = state.controls
         val canMeter = lens.maxAeRegions > 0 && !controls.manualExposure && !controls.aeLocked
         val canFocus = lens.maxAfRegions > 0 && controls.focusDistance == null && !controls.afLocked
@@ -649,14 +746,20 @@ private val surfaceIds = AtomicLong()
 
 private class PreviewSurface(
     context: Context,
-    size: Dimensions,
     private val send: (CameraIntent) -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private var token: Long? = null
 
+    private var requestedSize: Dimensions? = null
+
     init {
-        holder.setFixedSize(size.width, size.height)
         holder.addCallback(this)
+    }
+
+    fun resize(size: Dimensions) {
+        if (requestedSize == size) return
+        requestedSize = size
+        holder.setFixedSize(size.width, size.height)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {

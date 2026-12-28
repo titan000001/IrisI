@@ -31,9 +31,11 @@ internal class RawVideoInput(
     private var lastPairNs = System.nanoTime()
     var dropped = 0L
         private set
-    private val pairing = FramePairing<Image, Result>(2, 500, ::pair) { reason ->
+    // Metadata can arrive a whole callback queue ahead of the image reader. Holding
+    // extra results is cheap and does not consume another camera buffer lease.
+    private val pairing = FramePairing<Image, Result>(2, 500, ::pair, { reason ->
         if (++dropped % 30 == 1L) Log.w(VERIFY, "RAW pairing dropped=$dropped reason=$reason")
-    }
+    }, resultCapacity = 8)
 
     fun result(metadata: Result) {
         val stamp = requireNotNull(metadata[Result.SENSOR_TIMESTAMP]) { "Missing RAW sensor timestamp" }

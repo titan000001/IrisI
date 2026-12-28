@@ -28,7 +28,12 @@ data class GpuTelemetry(
     val profile: ColorProfile,
     val baked: Boolean,
     val lastTimestampNs: Long = 0L,
-)
+    /** The live shader's transfer and gamut passed a reference-patch readback. */
+    val gradeVerified: Boolean = false,
+) {
+    internal fun matchesOutput(option: VideoOption) = gradeVerified && pipeline == option.pipeline &&
+        profile == option.profile && output == option.size && outputBits == (if (option.main10) 10 else 8)
+}
 
 /** Read-only plane lease. Black levels use sensor row-major parity order. Gains and shading are
  * R/G-even/G-odd/B. Matrix maps white-balanced RGB to linear sRGB in row-major order.
@@ -82,7 +87,7 @@ interface RenderEngine {
     }
     fun removeLut(asset: LutAsset)
     /** Re-encode only explicitly baked JPEGs. Preserve EXIF orientation. */
-    fun gradeJpeg(bytes: ByteArray, looks: LookSettings): ByteArray
+    fun gradeJpeg(bytes: ByteArray, looks: LookSettings, quality: Int): ByteArray
 }
 
 interface LightPaintSession {

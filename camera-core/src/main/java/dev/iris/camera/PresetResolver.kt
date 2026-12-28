@@ -2,7 +2,6 @@ package dev.iris.camera
 
 import java.util.UUID
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** Only user choices cross a process boundary. Measurements and metering points belong to a stream. */
 internal fun CameraState.snapshotPreset(name: String, rememberedVideo: VideoSettings? = null): CameraPreset {
@@ -115,15 +114,12 @@ internal class PresetResolver(private val state: CameraState, private val log: (
         routes.any { it.sensorOrientation != null }
 
     private fun CameraPreset.clampedControls(lens: LensCapabilities, fps: Int?): ManualControls {
-        val previous = evStepSize
-        val step = lens.aeCompensationStep
-        val evSteps = if (previous != null && previous.isFinite() && previous > 0f && step != null && step > 0f)
-            (manual3A.evSteps * previous.toDouble() / step).roundToInt() else manual3A.evSteps
         val limits = if (fps == null) lens else lens.copy(manual = lens.manual.copy(
             exposureTimeRangeNs = lens.exposureTimeRangeNs?.let { range ->
                 (range.first..minOf(range.last, 1_000_000_000L / fps)).takeUnless { it.isEmpty() }
             }))
-        return Manual3AMath.clamp(manual3A.copy(evSteps = evSteps, meteringPoint = null), limits)
+        val controls = manual3A.rebaseEv(evStepSize, lens.aeCompensationStep)
+        return Manual3AMath.clamp(controls.copy(meteringPoint = null), limits)
     }
 
     private fun VideoCapabilities.settingsFor(saved: CameraPreset): VideoSettings? {

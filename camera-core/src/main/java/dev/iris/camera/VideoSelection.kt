@@ -50,7 +50,7 @@ private fun AudioCapabilities.resolve(old: AudioSettings, intent: CameraIntent.V
 /** Retry preview sizes and equivalent physical routes, never downgrade a recording target. */
 internal fun VideoSettings.previewPlans(capabilities: VideoCapabilities): List<Pair<VideoOption, Dimensions>> {
     val equivalents = capabilities.options.filter {
-        it.pipeline == option.pipeline && it.main10 == option.main10 &&
+        it.pipeline == option.pipeline && it.main10 == option.main10 && it.hlgInput == option.hlgInput &&
             it.size == option.size && it.profile == option.profile && it.fps == option.fps &&
             it.openGate == option.openGate && it.mime == option.mime && bitrate in it.bitrateRange
     }.sortedBy { it != option }
@@ -64,6 +64,11 @@ internal fun VideoSettings.previewPlans(capabilities: VideoCapabilities): List<P
 /** Camera timing is reported in integer nanoseconds. Allow sub-percent sensor clock rounding. */
 internal fun supportsCadence(minFrameNs: Long, fps: Int) =
     fps > 0 && minFrameNs >= 0 && minFrameNs <= 1_005_000_000L / fps
+
+/** Clean video needs a genuine HLG camera stream. The RAW route feeds Bayer data to
+ * the shader and never requests a dynamic range profile on the RAW_SENSOR reader. */
+internal fun allowsHlg(pipeline: VideoPipelineMode, lensHlg: Boolean, cameraHlg: Boolean) =
+    lensHlg && (pipeline == VideoPipelineMode.RAW_ISP || cameraHlg)
 
 internal fun Map<Long, Set<Long>>.allowsPair(a: Long, b: Long): Boolean {
     val from = this[a] ?: return false

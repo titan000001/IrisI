@@ -9,7 +9,9 @@ import java.io.File
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal class LightPaintController(private val context: Context, private val session: CreativeSession) {
+internal class LightPaintController(
+    private val context: Context, private val session: CreativeSession, private val jpegQuality: Int,
+) {
     suspend fun capture(render: LightPaintSession, size: Dimensions, orientation: Int, poll: suspend () -> Unit): String? {
         val blend = session.settings.lightPaintBlendMode
         render.startLightPaint(blend)
@@ -63,7 +65,7 @@ internal class LightPaintController(private val context: Context, private val se
         try {
             try {
                 check(bitmap.width == size.width && bitmap.height == size.height)
-                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 98, it)) }
+                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it)) }
             } finally {
                 bitmap.recycle()
             }
@@ -93,7 +95,7 @@ internal class LightPaintController(private val context: Context, private val se
                     }
                 }
                 val mean = sum / frame.width / frame.height
-                Log.i(VERIFY, "LightPaint JPEG size=$size exif=$exif rotation-degrees=$degrees " +
+                Log.i(VERIFY, "LightPaint JPEG size=$size exif=$exif rotation-degrees=$degrees quality=$jpegQuality " +
                     "meanLuma=$mean maxLuma=$peak nonBlack=${peak > 3}")
                 check(peak > 3) { "Black light painting" }
             } finally {

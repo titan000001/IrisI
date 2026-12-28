@@ -24,6 +24,9 @@ internal data class SavedCapture(
     val iso: Int?, val exposureTimeNs: Long?, val activePhysicalId: String?,
 )
 
+/** Freeze both the grade and output quality with the shutter, before the async disk write. */
+internal data class JpegSettings(val looks: LookSettings, val quality: Int)
+
 /** One owner per reader. Each submitted result gets one terminal callback, including on close. */
 internal class DngCaptureWriter(
     context: Context,
@@ -33,7 +36,7 @@ internal class DngCaptureWriter(
     private val onSaved: (SavedCapture) -> Unit,
     private val onDropped: (String) -> Unit,
 ) : AutoCloseable {
-    private data class Shot(val result: CaptureResult, val rotation: Int, val physicalId: String?)
+    private data class Shot(val result: CaptureResult, val rotation: Int, val physicalId: String?, val jpeg: JpegSettings?)
 
     private val storage = CaptureStorage(context.applicationContext)
     // Reserve a slot for acquisition so the next callback can always drain the producer.
@@ -83,11 +86,11 @@ internal class DngCaptureWriter(
     }
 
     @Synchronized
-    fun result(metadata: CaptureResult, rotationDegrees: Int, activePhysicalId: String?, waitMs: Long) {
+    fun result(metadata: CaptureResult, rotationDegrees: Int, activePhysicalId: String?, waitMs: Long, jpeg: JpegSettings?) {
         if (closed) return onDropped("Reader closed")
         val timestamp = metadata[CaptureResult.SENSOR_TIMESTAMP] ?: return onDropped("Missing sensor timestamp")
         handler.post {
-            pairing.result(timestamp, Shot(metadata, rotationDegrees, activePhysicalId), SystemClock.uptimeMillis(), waitMs)
+            pairing.result(timestamp, Shot(metadata, rotationDegrees, activePhysicalId, jpeg), SystemClock.uptimeMillis(), waitMs)
             scheduleExpiry()
         }
     }
@@ -129,7 +132,7 @@ internal class DngCaptureWriter(
                 Dimensions(image.width, image.height)
             } else {
                 check(image.format == ImageFormat.JPEG)
-                writeJpeg(stream, image)
+                writeJpeg(stream, image, requireNotNull(shot.jpeg))
             }
         }
         val saved = SavedCapture(file.path, file.bytes, file.dimensions, result[CaptureResult.SENSOR_SENSITIVITY],
@@ -140,12 +143,12 @@ internal class DngCaptureWriter(
         return saved
     }
 
-    private fun writeJpeg(stream: FileOutputStream, image: Image): Dimensions {
+    private fun writeJpeg(stream: FileOutputStream, image: Image, settings: JpegSettings): Dimensions {
         val source = image.planes.single().buffer.duplicate()
-        val look = captures.looks
+        val look = settings.looks
         val data = if (look.bakeFor(ColorProfile.REC_709)) {
             val bytes = ByteArray(source.remaining()).also { source.get(it) }
-            java.nio.ByteBuffer.wrap(requireNotNull(captures.renderer).gradeJpeg(bytes, look))
+            java.nio.ByteBuffer.wrap(requireNotNull(captures.renderer).gradeJpeg(bytes, look, settings.quality))
         } else source
         while (data.hasRemaining()) check(stream.channel.write(data) > 0) { "Incomplete JPEG" }
         // JPEG_ORIENTATION can rotate encoded pixels without changing Image.width/height.

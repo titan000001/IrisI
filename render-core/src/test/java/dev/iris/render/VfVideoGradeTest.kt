@@ -1,9 +1,21 @@
 package dev.iris.render
 
+import dev.iris.camera.ColorProfile
 import org.junit.Assert.*
 import org.junit.Test
 
 class VfVideoGradeTest {
+    @Test fun probeDistinguishesTheLiveTransfersAndIncludesAColorPatch() {
+        val patches = ColorProfile.entries.associateWith(VfVideoGrade::referencePatches)
+        assertEquals(3, patches.values.distinct().size)
+        assertEquals(listOf(24, 24, 24), patches.getValue(ColorProfile.LOG).take(3))
+        assertEquals(171, patches.getValue(ColorProfile.HLG_10BIT)[3])
+        for (patch in patches.values) {
+            assertEquals(12, patch.size)
+            assertTrue(patch.all { it in 0..255 })
+            assertTrue(patch[9] > patch[10] && patch[10] > patch[11])
+        }
+    }
     @Test fun sonyCodeValues() {
         for ((x, code) in listOf(0.0 to 95.0, .01125 to 171.2103, .18 to 420.0, .9 to 597.9)) {
             assertEquals(code, VfVideoGrade.sonySlog3(x) * 1023, .1)

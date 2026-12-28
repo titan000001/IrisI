@@ -24,7 +24,23 @@ class FrameMetaQueueTest {
         for (i in 1..40) q.push(i * 10_000_000L, i)
         assertEquals(40, q.match(400_000_000L))
         assertEquals(20, q.match(200_000_000L))
+        assertNull(q.match(80_000_000L))
         q.clear()
         assertNull(q.match(400_000_000L))
+        q.push(500_000_000L, 50)
+        assertNull(q.match(400_000_000L))
+    }
+
+    @Test fun invalidOrDistantFramesNeverBorrowTheNewestMetadata() {
+        val q = FrameMetaQueue<String>()
+        q.push(10L, "a")
+        q.push(20L, "b")
+        assertNull(q.match(0L))
+        assertNull(q.match(Long.MIN_VALUE))
+        assertNull(q.match(20L, -1L))
+        assertNull(q.match(15L, 4L))
+        assertNull(q.match(3_000_000L))
+        assertEquals("b", q.match(15L, 5L))
+        assertEquals("a", q.match(10L, 0L))
     }
 }

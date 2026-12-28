@@ -1,12 +1,7 @@
 package dev.iris.viewfinder
 
-import android.content.Context
 import android.graphics.BlurMaskFilter
 import android.graphics.Paint
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.shape.CircleShape
@@ -190,52 +185,18 @@ internal fun Modifier.embossedSurface(
     }
 }
 
-/**
- * Tactile haptic feedback helper using Android VibrationEffect (API 29+ predefined effects,
- * with graceful fallback to HapticFeedbackConstants on API 28).
- */
+/** Use touch feedback so both the system haptics preference and IrisI's toggle apply. */
 internal class TactileHaptics(private val view: View) {
-    private val vibrator: Vibrator? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vm = view.context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vm?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            view.context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-    }.getOrNull()
-
     fun tick(enabled: Boolean) {
-        if (!enabled) return
-        val v = vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && v?.hasVibrator() == true) {
-            runCatching { v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)) }
-                .onFailure { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-        } else {
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        }
+        if (enabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     fun click(enabled: Boolean) {
-        if (!enabled) return
-        val v = vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && v?.hasVibrator() == true) {
-            runCatching { v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)) }
-                .onFailure { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
-        } else {
-            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-        }
+        if (enabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
     fun bump(enabled: Boolean) {
-        if (!enabled) return
-        val v = vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && v?.hasVibrator() == true) {
-            runCatching { v.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)) }
-                .onFailure { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-        } else {
-            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-        }
+        if (enabled) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 }
 

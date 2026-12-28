@@ -57,7 +57,10 @@ internal class TimelapseRecorder(
                                 val pts = timelapsePtsUs(frames, option.fps)
                                 check(abs(info.presentationTimeUs - firstUs - pts) <= 2L) { "Unexpected timelapse PTS" }
                                 info.presentationTimeUs = pts
-                                muxer.writeSampleData(track, checkNotNull(codec.getOutputBuffer(index)), info)
+                                val packet = MediaCodec.BufferInfo().apply {
+                                    set(info.offset, info.size, pts, info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv())
+                                }
+                                muxer.writeSampleData(track, checkNotNull(codec.getOutputBuffer(index)), packet)
                                 frames++
                             }
                             eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -86,8 +89,7 @@ internal class TimelapseRecorder(
                 session.update { it.copy(phase = CreativePhase.SAVING) }
                 val gpu = render.endRecording()
                 Log.i(VERIFY, "Timelapse GPU file=$filename $gpu")
-                check(gpu.submitted > 0 && gpu.outputBits == 10 && gpu.profile == option.profile &&
-                    gpu.pipeline == option.pipeline && !gpu.baked) { "Timelapse grade unavailable" }
+                check(gpu.submitted > 0 && gpu.matchesOutput(option) && !gpu.baked) { "Timelapse grade unavailable" }
                 codec.signalEndOfInputStream()
                 val deadline = System.nanoTime() + 5_000_000_000L
                 while (!eos) {
@@ -96,6 +98,7 @@ internal class TimelapseRecorder(
                     if (!eos) delay(5)
                 }
                 check(track >= 0 && frames == gpu.submitted) { "Missing timelapse samples" }
+                muxer.endVideoTrack(track, timelapsePtsUs(frames, option.fps))
                 muxer.stop()
             } finally {
                 muxer.release()

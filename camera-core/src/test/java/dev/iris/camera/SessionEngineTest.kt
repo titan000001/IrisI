@@ -23,6 +23,64 @@ class SessionEngineTest {
 
     private fun frame(id: String) = CameraTelemetry(id, null, null, null, null)
 
+    @Test fun retiringOwnerRejectsControlAndRecordCommandsEvenBeforeCloseStarts() = runTest {
+        val audio = AudioCapabilities(sources = listOf(MicSource.MIC), sampleRates = listOf(48_000),
+            bitrates = listOf(192_000))
+        val map = direct.copy(lenses = direct.lenses.map { lens ->
+            val option = VideoOption(size, false, 30, ColorProfile.REC_709, "codec", "video/hevc",
+                1..50_000_000, lens.routes.first())
+            lens.copy(video = VideoCapabilities(listOf(option), audio = audio), manual = manual)
+        })
+        lateinit var owner: VideoSession
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { _, _, _, _, _, _, _ -> awaitCancellation() }, {},
+            videoStream = { _, _, lens, _, _, _, session, report ->
+                owner = session
+                report(frame(lens.key))
+                awaitCancellation()
+            })
+        engine.start()
+        engine.attach("preview", size, 1)
+        engine.video(CameraIntent.SetMode(CameraMode.VIDEO))
+        runCurrent()
+        engine.select("tele")
+        engine.control(CameraIntent.SetIso(400))
+        engine.video(CameraIntent.StartRecording)
+        assertTrue(!owner.requested)
+        runCurrent()
+        assertEquals("tele", engine.state.value.selectedKey)
+        assertNull(engine.state.value.controls.iso)
+        engine.video(CameraIntent.StartRecording)
+        assertTrue(owner.requested)
+    }
+
+    @Test fun creativeChoicesSurvivePauseAndDisconnectedCreativeLensFallsBackToPhoto() = runTest {
+        val lens = direct.lenses.first()
+        var map = direct.copy(lenses = listOf(lens.copy(lightPaintSizes = mapOf(lens.routes.first() to size))))
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { route, _, _, _, _, _, report -> report(frame(route.cameraId)); awaitCancellation() }, {},
+            creativeStream = { _, _, _, _, route, _, _, report -> report(frame(route.cameraId)); awaitCancellation() })
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.video(CameraIntent.SetMode(CameraMode.LIGHT_PAINT))
+        runCurrent()
+        engine.creative(CameraIntent.SetLightPaintBlend(LightPaintBlendMode.ADDITIVE))
+        runCurrent()
+        engine.stop()
+        runCurrent()
+        engine.start()
+        runCurrent()
+        assertEquals(LightPaintBlendMode.ADDITIVE, engine.state.value.creative.lightPaintBlendMode)
+        engine.stop()
+        runCurrent()
+        map = direct.copy(lenses = direct.lenses.drop(1))
+        engine.start()
+        runCurrent()
+        assertEquals(CameraMode.PHOTO, engine.state.value.mode)
+        assertEquals(CameraPhase.STREAMING, engine.state.value.phase)
+    }
+
     @Test fun monitoringSurvivesLensSwitchesAndDoesNotReopenCamera() = runTest {
         var opened = 0
         val engine = SessionEngine<String>(backgroundScope, Mutex(), { direct }, { route, _, _, _, _, _, report ->
@@ -90,6 +148,74 @@ class SessionEngineTest {
         engine.stop()
         runCurrent()
         assertEquals(CameraPhase.STOPPED, engine.state.value.phase)
+    }
+
+    @Test fun editingVideoUsesTheCurrentLensInsteadOfRevivingAnOldFrameRate() = runTest {
+        val audio = AudioCapabilities(sources = listOf(MicSource.MIC), sampleRates = listOf(48_000), bitrates = listOf(192_000))
+        val other = Dimensions(640, 480)
+        val map = direct.copy(lenses = direct.lenses.take(2).mapIndexed { i, lens ->
+            val base = VideoOption(size, false, 30, ColorProfile.REC_709, "codec", "video/hevc",
+                1..50_000_000, lens.routes.first())
+            val options = if (i == 0) listOf(base, base.copy(fps = 60))
+                else listOf(base, base.copy(size = other), base.copy(size = other, fps = 60))
+            lens.copy(video = VideoCapabilities(options, audio = audio))
+        })
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { _, _, _, _, _, _, _ -> awaitCancellation() }, {},
+            videoStream = { _, _, lens, _, _, _, _, report -> report(frame(lens.key)); awaitCancellation() })
+        engine.start()
+        engine.attach("preview", size, 1)
+        engine.video(CameraIntent.SetMode(CameraMode.VIDEO))
+        runCurrent()
+        engine.video(CameraIntent.SetFrameRate(60))
+        runCurrent()
+        assertEquals(60, engine.state.value.video.settings?.option?.fps)
+        engine.select(map.lenses.last().key)
+        runCurrent()
+        assertEquals(30, engine.state.value.video.settings?.option?.fps)
+        engine.video(CameraIntent.SetVideoSize(other))
+        runCurrent()
+        assertEquals(other, engine.state.value.video.settings?.option?.size)
+        assertEquals(30, engine.state.value.video.settings?.option?.fps)
+    }
+
+    @Test fun creativeEditsRespectModeAndProfileSpecificRates() {
+        val lens = direct.lenses.first()
+        val log = VideoOption(size, false, 30, ColorProfile.LOG, "codec", "video/hevc",
+            1..50_000_000, lens.routes.first(), main10 = true)
+        val rec = log.copy(fps = 24, profile = ColorProfile.REC_709, bitrateRange = 1..20_000_000)
+        val active = lens.copy(timelapseOptions = listOf(log, rec))
+        val status = CreativeStatus().admit(log)
+        val lapse = CameraMode.TIMELAPSE
+        assertEquals(status, status.configure(CameraIntent.SetTimelapseFps(24), lapse, active))
+        assertEquals(status, status.configure(CameraIntent.SetLightPaintBlend(LightPaintBlendMode.ADDITIVE), lapse, active))
+        assertEquals(status, status.configure(CameraIntent.SetTimelapseInterval(5000), CameraMode.LIGHT_PAINT, active))
+        assertEquals(status.admit(rec), status.configure(CameraIntent.SetTimelapseProfile(TimelapseProfile.REC_709), lapse, active))
+    }
+
+    @Test fun singleReaderFallbackHonorsPreferredFormatAndLensCapabilities() {
+        val both = direct.lenses.first().copy(rawSensorSupported = true, jpegSupported = true)
+        val jpeg = false to true
+        val raw = true to false
+        val preview = false to false
+        assertEquals(listOf(true to true, jpeg, raw, preview), both.stillStreamPlans(CaptureMode.CLEAN_JPEG))
+        assertEquals(listOf(true to true, raw, jpeg, preview), both.stillStreamPlans(CaptureMode.RAW_BURST))
+        assertEquals(listOf(jpeg, preview), both.copy(rawSensorSupported = false).stillStreamPlans(CaptureMode.RAW_DNG))
+        assertEquals(listOf(raw, preview), both.copy(jpegSupported = false).stillStreamPlans(CaptureMode.CLEAN_JPEG))
+    }
+
+    @Test fun timerCannotFireOnADifferentOrUnconfirmedSetup() {
+        val lens = direct.lenses.first()
+        val status = CaptureStatus(mode = CaptureMode.CLEAN_JPEG, availableModes = CaptureMode.entries.toSet())
+        val live = CameraState(CameraPhase.STREAMING, selectedKey = lens.key, capture = status)
+        val shot = TimedStill(lens.key, status.mode)
+        assertTrue(shot.validFor(live))
+        assertEquals(CameraIntent.CaptureStill, shot.command)
+        assertEquals(CameraIntent.StartBurst, shot.copy(format = CaptureMode.RAW_BURST).command)
+        for (changed in listOf(live.copy(selectedKey = null), live.copy(mode = CameraMode.VIDEO),
+            live.copy(phase = CameraPhase.OPENING), live.copy(presetBusy = true), live.copy(message = "unconfirmed"),
+            live.copy(capture = status.copy(inFlight = true)), live.copy(capture = status.copy(availableModes = emptySet())),
+            live.copy(capture = status.copy(mode = CaptureMode.RAW_DNG)))) assertTrue(!shot.validFor(changed))
     }
 
     @Test fun rejectedRawPreviewReturnsToCleanWithoutStartingATake() = runTest {
@@ -259,6 +385,41 @@ class SessionEngineTest {
         engine.control(CameraIntent.SetWhiteBalance(null))
         engine.control(CameraIntent.SetFocus(null))
         assertEquals(ManualControls(), settings.value)
+    }
+
+    @Test fun evSurvivesLensStepChangesAndManualExposureIgnoresVolumeEv() = runTest {
+        val map = LensCapabilityMap.group(listOf(camera("half", manual),
+            camera("third", manual.copy(aeCompensationStep = 1f / 3f))))
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { route, _, _, _, _, _, report -> report(frame(route.cameraId)); awaitCancellation() }, {})
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.control(CameraIntent.SetEv(-2))
+        engine.select("third")
+        runCurrent()
+        assertEquals(-3, engine.state.value.controls.evSteps)
+        engine.control(CameraIntent.SetIso(400))
+        engine.control(CameraIntent.SetEv(3))
+        engine.control(CameraIntent.SetIso(null))
+        assertEquals(-3, engine.state.value.controls.evSteps)
+        engine.select("half")
+        runCurrent()
+        assertEquals(-2, engine.state.value.controls.evSteps)
+    }
+
+    @Test fun coalescedModeRoundTripKeepsTheOriginalOwnerUsable() = runTest {
+        val map = LensCapabilityMap.group(listOf(camera("main", manual)))
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { route, _, _, _, _, _, report -> report(frame(route.cameraId)); awaitCancellation() }, {})
+        engine.start()
+        engine.attach("preview", size, 1)
+        runCurrent()
+        engine.video(CameraIntent.SetMode(CameraMode.VIDEO))
+        engine.video(CameraIntent.SetMode(CameraMode.PHOTO))
+        runCurrent()
+        engine.control(CameraIntent.SetIso(400))
+        assertEquals(400, engine.state.value.controls.iso)
     }
 
     @Test fun switchingLensesClampsBeforeOpeningAndClearsMetering() = runTest {

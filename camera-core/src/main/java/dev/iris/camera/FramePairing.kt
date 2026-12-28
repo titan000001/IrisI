@@ -7,13 +7,14 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
     private val timeoutMs: Long,
     private val onPair: (I, R) -> Unit,
     private val onDrop: (String) -> Unit,
+    private val resultCapacity: Int = capacity,
 ) {
     private data class Pending<T>(val value: T, val deadline: Long)
     private val images = linkedMapOf<Long, Pending<I>>()
     private val results = linkedMapOf<Long, Pending<R>>()
 
     init {
-        require(capacity > 0 && timeoutMs > 0)
+        require(capacity > 0 && resultCapacity > 0 && timeoutMs > 0)
     }
 
     val deadline: Long?
@@ -33,7 +34,7 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
         val image = images.remove(timestamp)
         if (image != null) return onPair(image.value, result)
         if (timestamp in results) return onDrop("Duplicate capture result at $timestamp")
-        if (results.size >= capacity) {
+        if (results.size >= resultCapacity) {
             results.remove(results.keys.first())
             onDrop("Too many unmatched results")
         }

@@ -1,9 +1,11 @@
 package dev.iris.camera
 
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
 
 /**
- * Lock-free ring buffer (capacity 32) mapping exact Camera2 SENSOR_TIMESTAMP to frame metadata.
+ * One camera producer (push/clear), any number of readers. Publish a timestamp and its
+ * metadata as a single value so a wrap cannot pair a new timestamp with an old frame.
  */
 class FrameMetaQueue<T : Any> {
     companion object {
@@ -11,8 +13,8 @@ class FrameMetaQueue<T : Any> {
         private const val MASK = CAPACITY - 1
     }
 
-    private val tsBuf = LongArray(CAPACITY)
-    private val metaBuf = arrayOfNulls<Any>(CAPACITY)
+    private data class Entry<T>(val timestampNs: Long, val meta: T)
+    private val entries = AtomicReferenceArray<Entry<T>?>(CAPACITY)
 
     @Volatile
     private var writeSeq = 0L
@@ -21,35 +23,33 @@ class FrameMetaQueue<T : Any> {
         if (sensorTimestampNs <= 0L) return
         val seq = writeSeq
         val idx = (seq and MASK.toLong()).toInt()
-        tsBuf[idx] = sensorTimestampNs
-        metaBuf[idx] = meta
+        entries.set(idx, Entry(sensorTimestampNs, meta))
         writeSeq = seq + 1L
     }
 
-    @Suppress("UNCHECKED_CAST")
     fun match(sensorTimestampNs: Long, toleranceNs: Long = 2_000_000L): T? {
+        if (sensorTimestampNs <= 0L || toleranceNs < 0L) return null
         val seq = writeSeq
         if (seq == 0L) return null
         val count = seq.coerceAtMost(CAPACITY.toLong()).toInt()
         val start = seq - count
-        var bestMeta: Any? = null
+        var bestMeta: T? = null
         var bestDiff = Long.MAX_VALUE
         for (i in count - 1 downTo 0) {
             val idx = ((start + i) and MASK.toLong()).toInt()
-            val t = tsBuf[idx]
-            val m = metaBuf[idx] ?: continue
-            val d = abs(t - sensorTimestampNs)
-            if (d < bestDiff) {
+            val entry = entries.get(idx) ?: continue
+            val d = abs(entry.timestampNs - sensorTimestampNs)
+            if (d <= toleranceNs && d < bestDiff) {
                 bestDiff = d
-                bestMeta = m
-                if (d == 0L) return m as T
+                bestMeta = entry.meta
+                if (d == 0L) return bestMeta
             }
         }
-        return if (bestDiff <= toleranceNs) bestMeta as T?
-        else metaBuf[((seq - 1L) and MASK.toLong()).toInt()] as T?
+        return bestMeta
     }
 
     fun clear() {
         writeSeq = 0L
+        for (i in 0 until CAPACITY) entries.set(i, null)
     }
 }

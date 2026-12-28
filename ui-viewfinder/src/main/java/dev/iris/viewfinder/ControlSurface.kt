@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
-import kotlin.math.abs
 
 internal val Accent = IrisPalette.Cyan
 internal val Alert = IrisPalette.Coral
@@ -95,18 +94,6 @@ internal fun ControlOrientation(degrees: Int, content: @Composable () -> Unit) {
 internal fun Modifier.orientedIcon(): Modifier {
     val rotation = ControlRotation.current
     return graphicsLayer { rotationZ = rotation() }
-}
-
-@Composable
-internal fun Modifier.oriented(): Modifier {
-    val rotation = ControlRotation.current
-    return graphicsLayer {
-        rotationZ = rotation()
-        val extent = abs(kotlin.math.sin(Math.toRadians(rotationZ.toDouble()))).toFloat()
-        val fit = (44.dp.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(1f)
-        scaleX = 1f - (1f - fit) * extent
-        scaleY = scaleX
-    }
 }
 
 @Composable

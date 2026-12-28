@@ -2,6 +2,8 @@ package dev.iris.render
 
 import android.content.res.AssetManager
 import android.graphics.SurfaceTexture
+import android.hardware.DataSpace
+import android.os.Build
 import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
 import android.opengl.GLES30.*
 import android.util.Log
@@ -43,6 +45,7 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     private val locations = mutableMapOf<String, Int>()
     private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(program, name) }
     private val textures = IntArray(3)
+    private val unpack = IntArray(1)
     val transform = FloatArray(16)
     private var front = plan.preview.facing == Facing.FRONT
     private var sensor = plan.preview.sensorOrientation ?: 0
@@ -51,6 +54,8 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     val previewTurns get() = ((angle + 360) % 360) / 90
     private val raw = plan.option?.pipeline == VideoPipelineMode.RAW_ISP
     private var active: LutAsset? = null
+    var gradeVerified = false
+        private set
     private val unity = floatArrayOf(1f,1f,1f,1f)
     private var staging = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
     private fun floats(values: FloatArray): ByteBuffer {
@@ -81,6 +86,7 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
             sampler(1, GL_TEXTURE_2D, "shading")
             sampler(0, GL_TEXTURE_2D, "rawInput", GL_NEAREST)
             glTexStorage2D(GL_TEXTURE_2D, 1, GL_R16UI, input.width, input.height)
+            glGenBuffers(1, unpack, 0)
         } else {
             sampler(0, GL_TEXTURE_EXTERNAL_OES, "cameraInput")
             glUniform1i(loc("hlgInput"), if (plan.option?.hlgInput == true) 1 else 0)
@@ -121,6 +127,17 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     fun upload(texture: SurfaceTexture) {
         glActiveTexture(GL_TEXTURE0)
         texture.updateTexImage()
+        if (plan.option?.hlgInput == true) {
+            if (Build.VERSION.SDK_INT < 33) error("Camera HLG input unavailable")
+            val space = texture.dataSpace
+            // API 33 has pack(), while the named full-range HLG constant arrived in API 34.
+            val full = DataSpace.pack(DataSpace.STANDARD_BT2020, DataSpace.TRANSFER_HLG, DataSpace.RANGE_FULL)
+            val limited = DataSpace.pack(DataSpace.STANDARD_BT2020, DataSpace.TRANSFER_HLG, DataSpace.RANGE_LIMITED)
+            if (firstTransform) Log.i(VERIFY, "HLG camera dataspace=$space full=$full limited=$limited")
+            check(space == full || space == limited) {
+                "Camera did not confirm BT.2020 HLG input (dataspace=$space)"
+            }
+        }
         texture.getTransformMatrix(transform)
         if (firstTransform) Log.i(VERIFY, "SurfaceTexture producer=" + transform.contentToString())
         crop.composeCamera(transform)
@@ -137,12 +154,34 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     }
 
     fun upload(frame: BayerFrame) {
+        if (firstTransform) Log.i(VERIFY, "RAW upload input=$input stride=" + frame.rowStrideBytes)
         glActiveTexture(GL_TEXTURE0)
         glPixelStorei(GL_UNPACK_ALIGNMENT, 2)
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.rowStrideBytes / 2)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, input.width, input.height, GL_RED_INTEGER, GL_UNSIGNED_SHORT, frame.plane)
+        val stride = frame.rowStrideBytes
+        require(stride % 2 == 0 && stride >= input.width * 2)
+        // Keep all 16 bits in the integer texture and release camera storage after the
+        // copy, even if the driver defers consuming the upload until the next draw.
+        val bytes = (input.height - 1) * stride + input.width * 2
+        val plane = frame.plane.duplicate()
+        require(bytes > 0 && plane.remaining() >= bytes)
+        plane.limit(plane.position() + bytes)
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack[0])
+        glBufferData(GL_PIXEL_UNPACK_BUFFER, bytes, null, GL_STREAM_DRAW)
+        val dest = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, bytes,
+            GL_MAP_WRITE_BIT or GL_MAP_INVALIDATE_BUFFER_BIT) as? ByteBuffer ?: error("RAW buffer unavailable")
+        dest.put(plane)
+        check(glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) { "RAW upload buffer invalidated" }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 2)
+        // With an unpack buffer bound the null GL pointer denotes byte offset zero.
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, input.width, input.height, GL_RED_INTEGER, GL_UNSIGNED_SHORT, null)
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        if (firstTransform) {
+            glFinish()
+            health("RAW plane upload")
+            Log.i(VERIFY, "RAW plane submitted bytes=$bytes")
+        }
         glActiveTexture(GL_TEXTURE1)
         val dims = frame.shadingSize
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, dims?.width ?: 1, dims?.height ?: 1, 0,
@@ -153,6 +192,11 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
         val red = frame.cfa.name.indexOf('R')
         glUniform2i(loc("redSite"), red % 2, red / 2)
         matrix("cameraToLinear", frame.matrix)
+        if (firstTransform) {
+            health("RAW upload")
+            Log.i(VERIFY, "RAW upload complete input=$input layout=R16UI shading=$dims")
+            firstTransform = false
+        }
     }
 
     fun select(asset: LutAsset?, load: (LutAsset) -> CubeLut) {
@@ -170,6 +214,44 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
         active = asset
     }
 
+    private fun applyGrade(profile: ColorProfile) {
+        matrix("gamut", VfVideoGrade.gamut(profile))
+        glUniform1i(loc("transfer"), when (profile) {
+            ColorProfile.REC_709 -> 0
+            ColorProfile.LOG -> 1
+            ColorProfile.HLG_10BIT -> 2
+        })
+    }
+
+    /** Run once after the first texture upload. No probe pixels enter either window. */
+    fun verifyGrade() {
+        if (gradeVerified) return
+        val profile = plan.option?.profile ?: return
+        val target = ColorTarget(Dimensions(4, 1))
+        try {
+            glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer)
+            glViewport(0, 0, 4, 1)
+            applyGrade(profile)
+            glUniform1i(loc("useLut"), 0)
+            glUniform1i(loc("gradeProbe"), 1)
+            glDrawArrays(GL_TRIANGLES, 0, 3)
+            val pixels = ByteBuffer.allocateDirect(16)
+            glReadPixels(0, 0, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+            health("grade probe")
+            val rgb = List(12) { pixels[it + it / 3].toInt() and 255 }
+            val expected = VfVideoGrade.referencePatches(profile)
+            val error = rgb.indices.maxOf { abs(rgb[it] - expected[it]) }
+            Log.i(VERIFY, "GPU grade profile=$profile measuredRgb8=$rgb expectedRgb8=$expected maxError=$error")
+            check(error <= 2) { "GPU transfer or gamut mismatch for $profile" }
+            gradeVerified = true
+        } finally {
+            glUniform1i(loc("gradeProbe"), 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            glDeleteFramebuffers(1, intArrayOf(target.framebuffer), 0)
+            glDeleteTextures(1, intArrayOf(target.texture), 0)
+        }
+    }
+
     fun draw(encode: Boolean, bake: Boolean, compare: Boolean = false) {
         val size = if (encode) output else plan.preview.size
         val profile = if (encode) requireNotNull(plan.option).profile else ColorProfile.REC_709
@@ -178,12 +260,7 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
         glUniform1i(loc("mirrorY"), if (encode && encodeTransform.mirrorY) 1 else 0)
         // OES already has the crop in its texture matrix.
         glUniform2f(loc("crop"), if (raw) crop.uvX else 1f, if (raw) crop.uvY else 1f)
-        matrix("gamut", VfVideoGrade.gamut(profile))
-        glUniform1i(loc("transfer"), when (profile) {
-            ColorProfile.REC_709 -> 0
-            ColorProfile.LOG -> 1
-            ColorProfile.HLG_10BIT -> 2
-        })
+        applyGrade(profile)
         if (compare && bake) compareLut()
         glViewport(0, 0, size.width, size.height)
         glUniform1i(loc("useLut"), if (bake) 1 else 0)

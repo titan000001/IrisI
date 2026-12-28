@@ -125,7 +125,8 @@ internal class CreativeRecorder(
                     poll()
                 }
                 val path = if (recorder != null) recorder.record(render, orientation, ::poll)
-                    else LightPaintController(context, session).capture(render as LightPaintSession, checkNotNull(size), orientation, ::poll)
+                    else LightPaintController(context, session, captures.jpegQuality)
+                        .capture(render as LightPaintSession, checkNotNull(size), orientation, ::poll)
                 session.update { it.copy(lastSavedPath = path, error = null) }
             } catch (cancel: CancellationException) {
                 throw cancel

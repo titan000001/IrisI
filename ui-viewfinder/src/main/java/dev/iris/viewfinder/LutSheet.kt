@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +59,13 @@ internal data class LutPreviewSession(
     val initialBake: Boolean,
     val selectedLut: LutAsset?,
     val comparing: Boolean = false,
+    val selectedBake: Boolean = initialBake,
 )
+
+internal fun LutPreviewSession.restoreSelection(send: (CameraIntent) -> Unit) {
+    send(CameraIntent.SelectLut(selectedLut))
+    if (selectedLut != null) send(CameraIntent.SetLutBakeIn(selectedBake))
+}
 
 internal fun CameraState.canBake() = activeLut != null && when (mode) {
     CameraMode.LIGHT_PAINT, CameraMode.TIMELAPSE -> false
@@ -67,11 +74,45 @@ internal fun CameraState.canBake() = activeLut != null && when (mode) {
 }
 
 @Composable
-internal fun LookPills(
-    state: CameraState,
-    send: (CameraIntent) -> Unit,
-    onOpenLutPreview: () -> Unit,
-) {
+internal fun PhotoTimer(state: CameraState, send: (CameraIntent) -> Unit) {
+    val timer = state.preferences.selfTimerSec
+    SquircleHudButton(
+        icon = IrisIcons.Timer,
+        description = "Self-timer",
+        active = timer > 0,
+        enabled = state.setupAvailable,
+        accent = IrisPalette.Cyan,
+        badge = if (timer > 0) "${timer}s" else null,
+        stateLabel = if (timer == 0) "Off" else "${timer}s",
+        size = 40.dp,
+    ) {
+        val next = when (timer) {
+            0 -> 2
+            2 -> 5
+            5 -> 10
+            else -> 0
+        }
+        send(CameraIntent.SaveSettings(state.preferences.copy(selfTimerSec = next)))
+    }
+}
+
+@Composable
+internal fun LutShortcut(state: CameraState, open: () -> Unit) {
+    val active = state.activeLut != null
+    val badge = if (state.canBake() && state.lutBakeIn) "BAKE" else "MON"
+    IrisPillButton(
+        title = "LUT",
+        value = "LUT",
+        enabled = state.setupAvailable,
+        highlight = active,
+        badge = badge.takeIf { active },
+        accent = IrisPalette.Violet,
+        onClick = open,
+    )
+}
+
+@Composable
+internal fun VideoSourcePills(state: CameraState, send: (CameraIntent) -> Unit) {
     val idle = state.video.phase == RecordingPhase.IDLE && !state.capture.inFlight && !state.capture.bursting
     val option = state.video.settings?.option?.takeIf { state.mode == CameraMode.VIDEO }
     var sheet by remember(state.selectedKey, state.mode, idle) { mutableStateOf<Sheet?>(null) }
@@ -97,41 +138,6 @@ internal fun LookPills(
         val audio = state.video.settings?.audio
         if (option != null && sound != null && sound.sources.isNotEmpty() && audio != null) {
             AudioPill(sound, audio, idle, send)
-        }
-        if (state.mode == CameraMode.PHOTO) {
-            val timer = state.preferences.selfTimerSec
-            SquircleHudButton(
-                icon = IrisIcons.Timer,
-                description = "Self-timer",
-                active = timer > 0,
-                enabled = idle,
-                accent = IrisPalette.Cyan,
-                badge = if (timer > 0) "${timer}s" else null,
-                stateLabel = if (timer == 0) "Off" else "${timer}s",
-                size = 40.dp,
-            ) {
-                val next = when (timer) {
-                    0 -> 2
-                    2 -> 5
-                    5 -> 10
-                    else -> 0
-                }
-                send(CameraIntent.SaveSettings(state.preferences.copy(selfTimerSec = next)))
-            }
-        }
-        if (state.gpuAvailable) {
-            val name = state.activeLut?.name
-            val badge = if (state.canBake() && state.lutBakeIn) "BAKE" else "MON"
-            IrisPillButton(
-                title = "LUT",
-                value = name ?: "LUT OFF",
-                enabled = idle,
-                highlight = name != null,
-                icon = IrisIcons.Aperture,
-                badge = badge.takeIf { name != null },
-                accent = IrisPalette.Violet,
-                onClick = onOpenLutPreview,
-            )
         }
     }
     if (sheet == Sheet.PIPELINE) {
@@ -232,6 +238,7 @@ internal fun LutPreviewBottomBar(
     onImportBatch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val compare by rememberUpdatedState(onCompareChange)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -281,9 +288,12 @@ internal fun LutPreviewBottomBar(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
-                                onCompareChange(true)
-                                waitForUpOrCancellation()
-                                onCompareChange(false)
+                                compare(true)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    compare(false)
+                                }
                             }
                         }
                         .sizeIn(minHeight = 36.dp)

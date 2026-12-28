@@ -9,6 +9,7 @@ import android.view.Surface
 import dev.iris.camera.*
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -75,7 +76,13 @@ internal class GpuSession(
     private fun <T> sync(action: () -> T): T {
         val task = FutureTask<T> { action() }
         check(handler.post(task)) { "Render thread closed" }
-        return task.get(8, TimeUnit.SECONDS)
+        return try {
+            task.get(8, TimeUnit.SECONDS)
+        } catch (timeout: TimeoutException) {
+            Log.e(VERIFY, "GPU $pipeline timed out, pending=" + pending.get() +
+                " render stack=" + thread.stackTrace.joinToString(" <- "))
+            throw timeout
+        }
     }
 
     private inline fun guarded(action: () -> Unit) {
@@ -128,6 +135,7 @@ internal class GpuSession(
         val timestamp = if (startNs != Long.MAX_VALUE && interval == null)
             timeline.pts(sourceNs, now, lastTimestamp) else sourceNs
         if (timestamp <= lastTimestamp) return
+        shader.verifyGrade()
         val looks = plan.looks()
         shader.select(looks.activeLut, load)
         val clock = interval
@@ -173,7 +181,7 @@ internal class GpuSession(
     private fun stats() = GpuTelemetry(pipeline, shader.input,
         plan.option?.size ?: plan.lightPaintSize ?: plan.preview.size, submitted,
         if (interval != null) codecDrops else maxOf(gaps, rejected.get()) + codecDrops,
-        frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp)
+        frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp, shader.gradeVerified)
 
     override fun checkHealth() {
         error?.let { throw IllegalStateException("GPU $pipeline failed: " + it.message, it) }

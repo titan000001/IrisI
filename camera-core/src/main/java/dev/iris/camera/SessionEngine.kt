@@ -50,6 +50,13 @@ internal class SessionEngine<S : Any>(
 
     private var defaults = AppSettings()
     private val wanted = MutableStateFlow(Target<S>())
+    // The previous owner can remain STREAMING while collectLatest waits for it to close.
+    // Only a frame from the current target admits commands to that owner.
+    @Volatile private var liveTarget: Target<S>? = null
+    // StateFlow can coalesce A -> B -> A without replacing the owner. Match by value,
+    // including the revision and surface token, just as the collector does.
+    private fun isLive(target: Target<S>) = target.started && liveTarget == target &&
+        current.value.phase == CameraPhase.STREAMING
 
     @Synchronized fun preferences(value: AppSettings, initial: Boolean = false) {
         val old = defaults
@@ -73,6 +80,7 @@ internal class SessionEngine<S : Any>(
     private val current = MutableStateFlow(CameraState())
     // Controls update the open stream without changing its lifecycle target.
     private val controls = MutableStateFlow(ManualControls())
+    private var compensationStep: Float? = null
     private var expireTap: Job? = null
     // Only the collector consumes a preset. Surface callbacks and alternate routes retain its revision.
     private var confirmedPresetRevision = -1L
@@ -86,8 +94,8 @@ internal class SessionEngine<S : Any>(
             current.update { if (it.monitoring.showHistogram) it.copy(histogram = data) else it }
         }
         captures.publish = { status ->
-            captures.preferredCapture = CaptureStatus(mode = status.mode, burstLimit = status.burstLimit,
-                burstBracketEvStep = status.burstBracketEvStep)
+            // A JPEG-only route can adapt a RAW preference temporarily. Only explicit edits
+            // should replace the user's choice for the next lens.
             current.update { it.copy(capture = status) }
         }
         scope.launch {
@@ -112,8 +120,7 @@ internal class SessionEngine<S : Any>(
         val state = current.value
         val previous = wanted.value
         val mode = target.preset.mode
-        if (!previous.started || state.phase != CameraPhase.STREAMING || state.busy ||
-            state.mode != previous.mode || (previous.key != null && previous.key != state.selectedKey)) return false
+        if (!isLive(previous) || state.busy) return false
         val lens = state.map.lenses.firstOrNull { it.key == target.lensKey && it.supports(mode) } ?: return false
         if (mode == CameraMode.VIDEO && target.video?.option !in lens.video.options) return false
         expireTap?.cancel()
@@ -127,8 +134,7 @@ internal class SessionEngine<S : Any>(
     @Synchronized
     fun look(intent: CameraIntent.Look) {
         val renderer = captures.renderer ?: return
-        if (current.value.video.phase != RecordingPhase.IDLE || current.value.capture.inFlight ||
-            current.value.capture.bursting) return
+        if (current.value.busy) return
         if (intent is CameraIntent.RemoveLut) {
             if (intent.lut !in current.value.luts || intent.lut.id.startsWith("asset:")) return
             if (captures.looks.activeLut == intent.lut) look(CameraIntent.SelectLut(null))
@@ -183,8 +189,7 @@ internal class SessionEngine<S : Any>(
     @Synchronized
     private fun applyImportedBatch(catalog: List<LutAsset>, result: LutBatchImportResult, error: String?) {
         val selected = result.imported.lastOrNull()?.takeIf {
-            it in catalog && current.value.video.phase == RecordingPhase.IDLE &&
-                !current.value.capture.inFlight && !current.value.capture.bursting
+            it in catalog && !current.value.busy
         }
         if (selected != null) {
             val next = captures.looks.copy(activeLut = selected, lutBakeIn = defaults.bake)
@@ -223,14 +228,14 @@ internal class SessionEngine<S : Any>(
         val target = wanted.value
         if (state.mode != target.mode || !target.started || !state.mode.isCreative) return
         val status = state.creative
-        val next = status.configure(intent, state.activeLens)
+        val next = status.configure(intent, state.mode, state.activeLens)
         if (status != next) {
             current.update { it.copy(creative = next, phase = CameraPhase.OPENING) }
             wanted.update { it.copy(revision = it.revision + 1, attempt = 0, preset = null) }
             return
         }
         val owner = creativeSession ?: return
-        if (state.phase != CameraPhase.STREAMING) return
+        if (!isLive(target)) return
         val paint = state.mode == CameraMode.LIGHT_PAINT
         val accepted = when (intent) {
             CameraIntent.StartTimelapse -> !paint && !status.busy
@@ -252,7 +257,11 @@ internal class SessionEngine<S : Any>(
 
     @Synchronized
     fun capture(intent: CameraIntent.Capture) {
-        if (state.value.phase == CameraPhase.STREAMING && wanted.value.mode == CameraMode.PHOTO) captures.send(intent)
+        val target = wanted.value
+        if (target.mode != CameraMode.PHOTO || !isLive(target)) return
+        if ((intent == CameraIntent.CaptureStill || intent == CameraIntent.StartBurst) &&
+            (current.value.busy || current.value.message != null)) return
+        captures.send(intent)
     }
 
     @Synchronized
@@ -271,13 +280,16 @@ internal class SessionEngine<S : Any>(
         }
         if (target.mode != CameraMode.VIDEO || state.mode != CameraMode.VIDEO) return
         if (intent == CameraIntent.StartRecording) {
-            if (state.phase == CameraPhase.STREAMING && state.message == null &&
+            if (isLive(target) && state.message == null &&
                 (state.video.settings?.option?.profile != ColorProfile.LOG || state.video.logAccepted == true)
             ) videoSession?.start()
             return
         }
         val caps = state.activeLens?.video ?: return
-        val next = caps.resolve(target.settings ?: state.video.settings, intent) ?: return
+        // Apply edits to the combination shown on this lens. A remembered target can belong
+        // to the previous lens and may reintroduce an unavailable size, rate or pipeline.
+        val base = target.settings?.takeIf { it.option in caps.options } ?: state.video.settings
+        val next = caps.resolve(base, intent) ?: return
         wanted.update { it.copy(settings = next, attempt = 0, preset = null) }
     }
     // Preserve the lifecycle boundary even if resume arrives before the collector runs.
@@ -287,14 +299,15 @@ internal class SessionEngine<S : Any>(
     fun control(intent: CameraIntent.Control) {
         val state = current.value
         val lens = state.activeLens ?: return
-        if (state.mode.isCreative || state.phase != CameraPhase.STREAMING) return
+        if (state.mode.isCreative || !isLive(wanted.value) || state.capture.inFlight ||
+            state.video.phase == RecordingPhase.STOPPING) return
         val old = controls.value
         val requested = when (intent) {
             is CameraIntent.SetIso -> old.copy(iso = intent.iso)
             is CameraIntent.SetShutter -> old.copy(exposureTimeNs = intent.exposureTimeNs)
             is CameraIntent.SetFocus -> old.copy(focusDistance = intent.focusDistance, meteringPoint = null)
             is CameraIntent.SetWhiteBalance -> old.copy(whiteBalance = intent.whiteBalance)
-            is CameraIntent.SetEv -> old.copy(evSteps = intent.steps)
+            is CameraIntent.SetEv -> if (old.manualExposure) return else old.copy(evSteps = intent.steps)
             is CameraIntent.SetLocks -> old.copy(
                 aeLocked = intent.aeLocked ?: old.aeLocked,
                 afLocked = intent.afLocked ?: old.afLocked,
@@ -358,10 +371,14 @@ internal class SessionEngine<S : Any>(
     }
 
     private suspend fun reconcile(target: Target<S>) {
+        liveTarget = null
         if (!target.started) {
             synchronized(this) {
                 expireTap?.cancel()
-                current.value = CameraState(video = VideoStatus(lastSavedPath = current.value.video.lastSavedPath))
+                val last = current.value
+                current.value = CameraState(video = VideoStatus(lastSavedPath = last.video.lastSavedPath),
+                    creative = last.creative.copy(phase = CreativePhase.IDLE, frames = 0, elapsedMs = 0,
+                        error = null, lastSavedPath = null))
             }
             return
         }
@@ -374,8 +391,10 @@ internal class SessionEngine<S : Any>(
         val available = map.lenses.filter { it.supports(target.mode) }
         val preferred = target.key ?: map.defaultLensKey()
         val selected = available.firstOrNull { it.key == preferred } ?: available.firstOrNull()
-        if (selected == null && target.mode == CameraMode.VIDEO && target.settings == null && map.lenses.isNotEmpty()) {
-            wanted.compareAndSet(target, target.copy(mode = CameraMode.PHOTO))
+        if (selected == null && target.mode != CameraMode.PHOTO && map.lenses.isNotEmpty()) {
+            // The only compatible lens may have been disconnected while in the background.
+            log("No remaining lens for ${target.mode}, returning to photo")
+            wanted.compareAndSet(target, target.copy(mode = CameraMode.PHOTO, attempt = 0, preset = null))
             return
         }
         if (selected == null) {
@@ -396,7 +415,9 @@ internal class SessionEngine<S : Any>(
             if (before.mode == target.mode) it else it.copy(frames = 0, elapsedMs = 0, lastSavedPath = null, error = null)
         }
         val timelapse = selected.timelapseOptions.filter { it.matches(creative) }
-            .ifEmpty { selected.timelapseOptions }
+            .ifEmpty { selected.timelapseOptions.sortedWith(compareBy<VideoOption> {
+                it.timelapseProfile != creative.timelapseProfile
+            }.thenBy { kotlin.math.abs(it.fps - creative.timelapseOutputFps) }) }
         val plans = when (target.mode) {
             CameraMode.VIDEO -> videoPlans.map { it.first.route to it.second }
             CameraMode.TIMELAPSE -> timelapse.map { it.route to it.route.sizes.first() }
@@ -420,8 +441,10 @@ internal class SessionEngine<S : Any>(
         val waiting = synchronized(this) {
             if (wanted.value != target) return
             expireTap?.cancel()
-            val requested = (preset?.manual3A ?: controls.value).copy(meteringPoint = null)
+            val requested = (preset?.manual3A ?: controls.value.rebaseEv(compensationStep, lens.aeCompensationStep))
+                .copy(meteringPoint = null)
             val next = Manual3AMath.clamp(requested, lens)
+            compensationStep = lens.aeCompensationStep
             if (next != requested) log("Clamped key=${lens.key} requested=$requested actual=$next")
             if (applying != null) {
                 val rig = applying.preset
@@ -443,7 +466,7 @@ internal class SessionEngine<S : Any>(
         }
         if (target.size != size || target.surface == null) {
             if (target.surface != null) {
-                // Replacing a SurfaceView is asynchronous. A new callback cancels this wait.
+                // Resizing the preview buffer is asynchronous. A new callback cancels this wait.
                 delay(1_500)
                 log("Holder delivered ${target.size} instead of $size")
                 if (target.attempt < plans.lastIndex) {
@@ -462,6 +485,7 @@ internal class SessionEngine<S : Any>(
                     "route=${route.javaClass.simpleName} effective=${lens.manual}")
                 val report: (CameraTelemetry) -> Unit = { frame ->
                     if (wanted.value == target) {
+                        liveTarget = target
                         val live = current.value
                         val actualRoute = live.video.settings?.option?.route ?: route
                         val mismatch = !frame.confirms(live.activeLens ?: lens, actualRoute)
@@ -492,7 +516,9 @@ internal class SessionEngine<S : Any>(
                         synchronized(this) {
                             if (wanted.value == target) {
                                 expireTap?.cancel()
-                                val next = Manual3AMath.clamp(controls.value.copy(meteringPoint = null), active)
+                                val requested = controls.value.rebaseEv(compensationStep, active.aeCompensationStep)
+                                val next = Manual3AMath.clamp(requested.copy(meteringPoint = null), active)
+                                compensationStep = active.aeCompensationStep
                                 controls.value = next
                                 log("Recording controls key=${active.key} $next")
                                 current.update { it.copy(selectedKey = active.key, activeLens = active, controls = next,
@@ -579,7 +605,7 @@ internal class VideoSession(
     @Volatile var stopping = false
         private set
 
-    fun start() {
+    @Synchronized fun start() {
         if (requested) return
         update { it.copy(phase = RecordingPhase.RECORDING, actual = null, elapsedMs = 0, error = null) }
         requested = true

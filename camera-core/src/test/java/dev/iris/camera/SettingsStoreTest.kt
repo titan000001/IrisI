@@ -53,4 +53,22 @@ class SettingsStoreTest {
         assertEquals(VolumeKeyMode.SHUTTER, legacy.effectiveVolumeKeyMode)
         assertEquals(0, legacy.selfTimerSec)
     }
+
+    @Test fun adaptedDefaultsDoNotOverwriteTheSavedChoiceForOtherLenses() {
+        val defaults = value.copy(still = CaptureMode.RAW_BURST)
+        assertNull(defaults.stillFor(emptyList()))
+        assertEquals(CaptureMode.CLEAN_JPEG, defaults.stillFor(listOf(CaptureMode.CLEAN_JPEG)))
+        assertEquals(CaptureMode.RAW_BURST, defaults.stillFor(CaptureMode.entries))
+        val size = Dimensions(320, 240)
+        val option = VideoOption(size, true, 30, ColorProfile.REC_709, "encoder", "video/hevc",
+            1..10_000_000, LensRoute.DirectOpen("lens", listOf(size), 90))
+        val caps = VideoCapabilities(listOf(option), audio = AudioCapabilities(sources = listOf(MicSource.CAMCORDER),
+            sampleRates = listOf(48_000), bitrates = listOf(192_000)))
+        val active = requireNotNull(defaults.videoFor(caps))
+        assertEquals(option, active.option)
+        assertEquals(10_000_000, active.bitrate)
+        assertEquals(AudioSettings(), active.audio)
+        assertEquals(75_000_000, defaults.bitrate)
+        assertEquals(ColorProfile.LOG, defaults.profile)
+    }
 }

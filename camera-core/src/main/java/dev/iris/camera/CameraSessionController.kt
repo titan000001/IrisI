@@ -115,6 +115,7 @@ class CameraSessionController(
                 media?.accept(CameraIntent.RefreshLatestMedia)
             }
             CameraIntent.Stop -> engine.stop()
+            CameraIntent.CancelSelfTimer -> Unit // Activity owns the pending shutter.
             is CameraIntent.SwitchLens -> engine.select(intent.lensKey)
             is CameraIntent.SetShowAllPhysicalLenses -> save(preferences.value.copy(allLenses = intent.show))
             is CameraIntent.SaveSettings -> if (!engine.state.value.busy) save(intent.value)
@@ -342,6 +343,18 @@ internal class CaptureBridge(val renderer: RenderEngine? = null) {
     @Synchronized fun send(intent: CameraIntent.Capture) {
         owner?.accept(intent)
     }
+
+    @Synchronized fun remember(session: StillSession, intent: CameraIntent.Capture) {
+        if (session !== owner) return
+        preferredCapture = preferredCapture.run {
+            when (intent) {
+                is CameraIntent.SetCaptureMode -> copy(mode = intent.mode)
+                is CameraIntent.SetBurstLimit -> copy(burstLimit = intent.limit)
+                is CameraIntent.SetBurstBracketEvStep -> copy(burstBracketEvStep = intent.evStep)
+                else -> this
+            }
+        }
+    }
 }
 
 /** One set of readers per configured stream. Request submission is serialized off the UI
@@ -372,7 +385,9 @@ internal class StillSession(
     }
     private val sensorOrientation = chars[CameraCharacteristics.SENSOR_ORIENTATION] ?: preview.sensorOrientation
     private val stills = mutableMapOf<Int, Output>()
-    private data class Output(val config: OutputConfiguration, val writer: DngCaptureWriter)
+    private data class Output(val config: OutputConfiguration, val writer: DngCaptureWriter, val size: Dimensions)
+    private fun outputSize(mode: CaptureMode) =
+        stills[if (mode == CaptureMode.CLEAN_JPEG) ImageFormat.JPEG else ImageFormat.RAW_SENSOR]?.size
     val outputs: List<OutputConfiguration> get() = stills.values.map { it.config }
     private var minFrameNs = runCatching {
         streams?.getOutputMinFrameDuration(SurfaceHolder::class.java, Size(preview.size.width, preview.size.height))
@@ -422,7 +437,7 @@ internal class StillSession(
             val writer = DngCaptureWriter(context, reader, chars, captures,
                 { saved -> queue.execute { finish(saved, null) } },
                 { reason -> queue.execute { finish(null, reason) } })
-            stills[format] = Output(config, writer)
+            stills[format] = Output(config, writer, size)
             Log.i(VERIFY, "Still output camera=${route.cameraId} bound=$physicalId format=$format size=$size minNs=$duration")
         } catch (error: Exception) {
             reader.close()
@@ -452,7 +467,7 @@ internal class StillSession(
         val step = preferred.burstBracketEvStep.takeIf {
             CaptureMode.RAW_BURST in modes && it in BurstOptions.evSteps && BurstCoordinator.supported(controls.value, lens)
         } ?: 0f
-        status = CaptureStatus(mode = mode, availableModes = modes,
+        status = CaptureStatus(mode = mode, availableModes = modes, outputSize = outputSize(mode),
             burstLimit = preferred.burstLimit.takeIf { it in BurstOptions.limits }, burstBracketEvStep = step)
         if (preferred.mode != mode || step != preferred.burstBracketEvStep) {
             Log.i(VERIFY, "Still route adapted key=${lens.key} mode=${preferred.mode}->$mode " +
@@ -462,54 +477,67 @@ internal class StillSession(
         Log.i(VERIFY, "Still session key=${lens.key} modes=$modes minFrameNs=$minFrameNs")
     }
 
-    private fun update(next: CaptureStatus) {
+    private fun update(next: CaptureStatus) = synchronized(captures) {
         status = next
         captures.report(this, next)
     }
 
-    fun accept(intent: CameraIntent.Capture) = queue.execute {
-        if (closed || status.availableModes.isEmpty()) return@execute
+    // CaptureBridge serializes acceptance with publication. Reserve the shutter before
+    // returning to the caller so a second tap cannot switch sessions underneath it.
+    fun accept(intent: CameraIntent.Capture) {
+        if (closed || status.availableModes.isEmpty()) return
         when (intent) {
             is CameraIntent.SetBurstLimit -> if (!inFlight && status.mode == CaptureMode.RAW_BURST) {
+                captures.remember(this, intent)
                 update(status.copy(burstLimit = intent.limit))
             }
             is CameraIntent.SetBurstBracketEvStep -> if (!inFlight && status.mode == CaptureMode.RAW_BURST) {
                 if (intent.evStep == 0f || BurstCoordinator.supported(controls.value, lens)) {
+                    captures.remember(this, intent)
                     update(status.copy(burstBracketEvStep = intent.evStep))
                 }
             }
             is CameraIntent.SetCaptureMode -> if (!inFlight && intent.mode in status.availableModes) {
-                update(status.copy(mode = intent.mode, burstFrameCount = 0, error = null))
+                captures.remember(this, intent)
+                if (intent.mode != status.mode) update(status.copy(mode = intent.mode, outputSize = outputSize(intent.mode),
+                    burstFrameCount = 0, error = null, lastSavedPath = null, dimensions = null, iso = null,
+                    exposureTimeNs = null, activePhysicalId = null))
             }
-            CameraIntent.StopBurst -> if (status.bursting) {
+            CameraIntent.StopBurst -> if (status.bursting) queue.execute {
+                if (closed || !status.bursting) return@execute
                 update(status.copy(bursting = false))
                 metering?.cancel()
             }
             CameraIntent.CaptureStill, CameraIntent.StartBurst -> {
                 val burst = intent == CameraIntent.StartBurst
-                if (inFlight || burst != (status.mode == CaptureMode.RAW_BURST)) return@execute
+                if (inFlight || burst != (status.mode == CaptureMode.RAW_BURST)) return
                 val base = controls.value
                 if (burst && status.burstBracketEvStep != 0f && !BurstCoordinator.supported(base, lens)) {
                     update(status.copy(burstBracketEvStep = 0f))
                 }
-                bracketBase = if (burst && status.burstBracketEvStep != 0f) {
-                    if (base.manualExposure) {
-                        val pair = requests.resolveExposure(base)
-                        if (pair == null) {
-                            update(status.copy(error = "Missing exposure measurement"))
-                            return@execute
-                        }
-                        base.copy(iso = pair.iso, exposureTimeNs = pair.exposureTimeNs)
-                    } else base
-                } else null
-                failures = 0
-                burstBytes = 0L
-                bracketReference = null
-                bracketRotation = null
                 update(status.copy(inFlight = true, bursting = burst, burstFrameCount = 0, error = null))
-                pump()
+                queue.execute { begin(base, burst) }
             }
         }
+    }
+
+    private fun begin(base: ManualControls, burst: Boolean) {
+        if (closed) return
+        bracketBase = if (burst && status.burstBracketEvStep != 0f) {
+            if (base.manualExposure) {
+                val pair = requests.resolveExposure(base)
+                if (pair == null) {
+                    update(status.copy(inFlight = false, bursting = false, error = "Missing exposure measurement"))
+                    return
+                }
+                base.copy(iso = pair.iso, exposureTimeNs = pair.exposureTimeNs)
+            } else base
+        } else null
+        failures = 0
+        burstBytes = 0L
+        bracketReference = null
+        bracketRotation = null
+        pump()
     }
 
     private fun pump() {
@@ -621,9 +649,9 @@ internal class StillSession(
         return (requireNotNull(sensorOrientation) + (if (lens.facing == Facing.FRONT) -device else device) + 360) % 360
     }
 
-    private fun CaptureRequest.Builder.cleanJpeg(degrees: Int) {
+    private fun CaptureRequest.Builder.cleanJpeg(degrees: Int, quality: Int) {
         if (CaptureRequest.JPEG_ORIENTATION in keys) set(CaptureRequest.JPEG_ORIENTATION, degrees)
-        if (CaptureRequest.JPEG_QUALITY in keys) set(CaptureRequest.JPEG_QUALITY, captures.jpegQuality.coerceIn(85, 100).toByte())
+        if (CaptureRequest.JPEG_QUALITY in keys) set(CaptureRequest.JPEG_QUALITY, quality.toByte())
         val edge = chars[CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES]
         if (CaptureRequest.EDGE_MODE in keys && edge?.contains(CaptureRequest.EDGE_MODE_OFF) == true) {
             set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
@@ -638,6 +666,7 @@ internal class StillSession(
 
     private fun submit(next: ManualControls, evOffset: Float? = null) {
         val jpeg = status.mode == CaptureMode.CLEAN_JPEG
+        val jpegSettings = if (jpeg) JpegSettings(captures.looks, captures.jpegQuality) else null
         val output = stills.getValue(if (jpeg) ImageFormat.JPEG else ImageFormat.RAW_SENSOR)
         // A bracket is merged as a set. Keep the base frame's orientation through the
         // exposure sequence, even if the phone moves or crosses a quadrant boundary.
@@ -651,7 +680,7 @@ internal class StillSession(
             }
             check(requests.apply(this, next, minFrameNs)) { "Missing exposure measurement" }
             if (CaptureRequest.CONTROL_ENABLE_ZSL in keys) set(CaptureRequest.CONTROL_ENABLE_ZSL, false)
-            if (jpeg) cleanJpeg(degrees)
+            if (jpegSettings != null) cleanJpeg(degrees, jpegSettings.quality)
         }
         val request = builder.build()
         val bound = physicalId?.takeIf { next.manualExposure }
@@ -673,7 +702,7 @@ internal class StillSession(
                 "Invalid manual exposure or frame duration"
             }
         }
-        val callback = Frame(output.writer, degrees, ns, details, evOffset)
+        val callback = Frame(output.writer, degrees, ns, details, evOffset, jpegSettings)
         output.writer.imageWaitMs = callback.waitMs
         if (callback.longExposure) pausePreview()
         try {
@@ -693,7 +722,7 @@ internal class StillSession(
 
     private inner class Frame(
         val writer: DngCaptureWriter, val degrees: Int, val exposureNs: Long, val details: String,
-        val evOffset: Float?,
+        val evOffset: Float?, val jpegSettings: JpegSettings?,
     ) : CameraCaptureSession.CaptureCallback(), Runnable {
         val longExposure = exposureNs > 500_000_000L
         val waitMs = RawCaptureLifecycle.timeoutMs(exposureNs)
@@ -763,7 +792,11 @@ internal class StillSession(
                 if (duration != null && time != null && duration < time) {
                     Log.w(VERIFY, "HAL frame duration $duration below exposure $time frame=${result.frameNumber}")
                 }
-                writer.result(measured, degrees, observed, waitMs)
+                if (jpegSettings != null) {
+                    Log.i(VERIFY, "JPEG quality requested=" + jpegSettings.quality +
+                        " reported=" + result[CaptureResult.JPEG_QUALITY] + " frame=" + result.frameNumber)
+                }
+                writer.result(measured, degrees, observed, waitMs, jpegSettings)
             }
         }
     }
@@ -784,7 +817,7 @@ internal class StillSession(
         }
         val more = BurstCoordinator.needsMore(next) && !closed
         update(next.copy(inFlight = more || outstanding > 0, bursting = more))
-        if (burst && !inFlight) logBurstSummary(next)
+        if (burst && !more && outstanding == 0) logBurstSummary(next)
         if (more) pump()
     }
 
