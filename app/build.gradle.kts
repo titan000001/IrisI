@@ -10,8 +10,8 @@ android {
         minSdk = 28
         applicationId = "dev.iris.one"
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
     signingConfigs {
         val storePath = System.getenv("IRIS_KEYSTORE_PATH")
