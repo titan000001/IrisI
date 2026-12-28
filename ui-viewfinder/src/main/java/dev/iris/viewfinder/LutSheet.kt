@@ -2,7 +2,6 @@ package dev.iris.viewfinder
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -20,9 +19,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -77,56 +75,64 @@ internal fun LookPills(
     val idle = state.video.phase == RecordingPhase.IDLE && !state.capture.inFlight && !state.capture.bursting
     val option = state.video.settings?.option?.takeIf { state.mode == CameraMode.VIDEO }
     var sheet by remember(state.selectedKey, state.mode, idle) { mutableStateOf<Sheet?>(null) }
-    Column(Modifier.fillMaxWidth().background(Bench.Deck)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (option != null && state.gpuAvailable) {
-                IrisPillButton(
-                    title = "Pipeline",
-                    value = option.pipeline.label(option.main10),
-                    enabled = idle,
-                    highlight = option.pipeline == VideoPipelineMode.RAW_ISP,
-                ) { sheet = Sheet.PIPELINE }
-            }
-            val sound = state.activeLens?.video?.audio
-            val audio = state.video.settings?.audio
-            if (option != null && sound != null && sound.sources.isNotEmpty() && audio != null) {
-                AudioPill(sound, audio, idle, send)
-            }
-            if (state.mode == CameraMode.PHOTO) {
-                val timer = state.preferences.selfTimerSec
-                IrisPillButton(
-                    title = "Self-timer",
-                    value = if (timer == 0) "TMR" else "TMR ${timer}S",
-                    enabled = idle,
-                    highlight = timer > 0,
-                ) {
-                    val next = when (timer) {
-                        0 -> 2
-                        2 -> 5
-                        5 -> 10
-                        else -> 0
-                    }
-                    send(CameraIntent.SaveSettings(state.preferences.copy(selfTimerSec = next)))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (option != null && state.gpuAvailable) {
+            IrisPillButton(
+                title = "Pipeline",
+                value = option.pipeline.label(option.main10),
+                enabled = idle,
+                highlight = option.pipeline == VideoPipelineMode.RAW_ISP,
+                icon = IrisIcons.Aperture,
+                accent = IrisPalette.Cyan,
+            ) { sheet = Sheet.PIPELINE }
+        }
+        val sound = state.activeLens?.video?.audio
+        val audio = state.video.settings?.audio
+        if (option != null && sound != null && sound.sources.isNotEmpty() && audio != null) {
+            AudioPill(sound, audio, idle, send)
+        }
+        if (state.mode == CameraMode.PHOTO) {
+            val timer = state.preferences.selfTimerSec
+            SquircleHudButton(
+                icon = IrisIcons.Timer,
+                description = "Self-timer",
+                active = timer > 0,
+                enabled = idle,
+                accent = IrisPalette.Cyan,
+                badge = if (timer > 0) "${timer}s" else null,
+                stateLabel = if (timer == 0) "Off" else "${timer}s",
+                size = 40.dp,
+            ) {
+                val next = when (timer) {
+                    0 -> 2
+                    2 -> 5
+                    5 -> 10
+                    else -> 0
                 }
-            }
-            if (state.gpuAvailable) {
-                val name = state.activeLut?.name
-                val badge = if (state.canBake() && state.lutBakeIn) "BAKE" else "MON"
-                IrisPillButton(
-                    title = "LUT",
-                    value = name ?: "LUT OFF",
-                    enabled = idle,
-                    highlight = name != null,
-                    badge = badge.takeIf { name != null },
-                    onClick = onOpenLutPreview,
-                )
+                send(CameraIntent.SaveSettings(state.preferences.copy(selfTimerSec = next)))
             }
         }
-        Hairline()
+        if (state.gpuAvailable) {
+            val name = state.activeLut?.name
+            val badge = if (state.canBake() && state.lutBakeIn) "BAKE" else "MON"
+            IrisPillButton(
+                title = "LUT",
+                value = name ?: "LUT OFF",
+                enabled = idle,
+                highlight = name != null,
+                icon = IrisIcons.Aperture,
+                badge = badge.takeIf { name != null },
+                accent = IrisPalette.Violet,
+                onClick = onOpenLutPreview,
+            )
+        }
     }
     if (sheet == Sheet.PIPELINE) {
         PickerDialog("Pipeline", { sheet = null }) {
@@ -152,7 +158,7 @@ internal fun LookPills(
 }
 
 /**
- * Minimal darkroom loupe header for full-screen live LUT previewing.
+ * Tactile floating top header for full-screen live LUT previewing.
  */
 @Composable
 internal fun LutPreviewTopBar(
@@ -166,51 +172,54 @@ internal fun LutPreviewTopBar(
         session.selectedLut != null -> session.selectedLut.name.uppercase(Locale.ROOT)
         else -> "LUT OFF"
     }
+    val accent = if (session.comparing) IrisPalette.Ink else IrisPalette.Violet
     Row(
-        modifier = modifier.fillMaxWidth().background(Bench.Deck).padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .embossedSurface(
+                fill = IrisPalette.GlassFill,
+                borderColor = IrisPalette.Border,
+                cornerRadius = 22.dp,
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .semantics { contentDescription = "Cancel LUT preview" }
-                .clickable(role = Role.Button, onClick = onCancel),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Close, contentDescription = null, tint = Bench.Bone, modifier = Modifier.orientedIcon().size(20.dp))
-        }
+        IrisIconButton(IrisIcons.Close, "Cancel LUT preview", onClick = onCancel)
         Row(
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         ) {
-            Box(Modifier.size(5.dp).background(if (session.comparing) Bench.Bone else Bench.Brass, CircleShape))
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .luminousGlow(accent, enabled = true, radius = 4.dp, alpha = 0.7f, isCircle = true)
+                    .background(accent, CircleShape)
+            )
             Text(
                 text = label,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    color = if (session.comparing) Bench.Bone else Bench.Brass,
-                    letterSpacing = 1.6.sp,
+                    color = accent,
+                    letterSpacing = 1.0.sp,
                 ),
             )
         }
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .background(Bench.Bone, SharpShape)
-                .semantics { contentDescription = "Apply LUT" }
-                .clickable(role = Role.Button, onClick = onApply),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = Bench.Void, modifier = Modifier.orientedIcon().size(20.dp))
-        }
+        IrisIconButton(
+            icon = IrisIcons.Check,
+            description = "Apply LUT",
+            active = true,
+            accent = IrisPalette.Cyan,
+            onClick = onApply,
+        )
     }
 }
 
 /**
- * Flush darkroom filmstrip for full-screen live LUT previewing.
+ * Tactile organic filmstrip bar for full-screen live LUT previewing.
  */
 @Composable
 internal fun LutPreviewBottomBar(
@@ -223,13 +232,22 @@ internal fun LutPreviewBottomBar(
     onImportBatch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth().background(Bench.Deck)) {
-        Hairline()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .embossedSurface(
+                fill = IrisPalette.Surface.copy(alpha = 0.94f),
+                borderColor = IrisPalette.BorderStrong,
+                cornerRadius = 24.dp,
+            )
+            .padding(vertical = 10.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -238,13 +256,12 @@ internal fun LutPreviewBottomBar(
                 LutPreviewChip(lut.name, session.selectedLut == lut) { onSelect(lut) }
             }
         }
-        Hairline(color = Bench.Hairline.copy(alpha = 0.6f))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (session.selectedLut != null) {
@@ -254,8 +271,13 @@ internal fun LutPreviewBottomBar(
                             contentDescription = "Hold to compare original"
                             stateDescription = if (session.comparing) "Showing original" else "Showing LUT"
                         }
-                        .border(0.75.dp, if (session.comparing) Bench.Bone else Bench.HairlineStrong, SharpShape)
-                        .background(if (session.comparing) Bench.Bone else Color.Transparent, SharpShape)
+                        .luminousGlow(IrisPalette.Cyan, enabled = session.comparing, radius = 8.dp, cornerRadius = 16.dp, alpha = 0.45f)
+                        .embossedSurface(
+                            fill = if (session.comparing) IrisPalette.Cyan else IrisPalette.Raised,
+                            borderColor = if (session.comparing) IrisPalette.Cyan else IrisPalette.BorderStrong,
+                            cornerRadius = 16.dp,
+                        )
+                        .clip(HudSquircle)
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false)
@@ -265,76 +287,58 @@ internal fun LutPreviewBottomBar(
                             }
                         }
                         .sizeIn(minHeight = 36.dp)
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         "HOLD COMPARE",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = if (session.comparing) Bench.Void else Bench.Bone,
+                            color = if (session.comparing) IrisPalette.Void else IrisPalette.Ink,
                         ),
                     )
                 }
                 val canBake = state.canBake()
                 val baked = canBake && state.lutBakeIn
-                Box(
-                    modifier = Modifier
-                        .semantics { contentDescription = if (baked) "Bake in enabled" else "Preview only" }
-                        .clickable(enabled = canBake, role = Role.Button) { onToggleBake(!baked) }
-                        .sizeIn(minHeight = 36.dp)
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (baked) "BAKE IN" else if (canBake) "MONITOR ONLY" else "MON ONLY",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = when {
-                                !canBake -> Bench.InkDim
-                                baked -> Bench.Brass
-                                else -> Bench.Bone
-                            },
-                        ),
-                    )
-                }
+                IrisPillButton(
+                    title = if (baked) "Bake in enabled" else "Preview only",
+                    value = if (baked) "BAKE IN" else if (canBake) "MONITOR ONLY" else "MON ONLY",
+                    enabled = canBake,
+                    highlight = baked,
+                    accent = IrisPalette.Amber,
+                ) { onToggleBake(!baked) }
             }
-            Box(
-                modifier = Modifier
-                    .semantics { contentDescription = "Import .cube" }
-                    .clickable(role = Role.Button, onClick = onImportSingle)
-                    .sizeIn(minHeight = 36.dp)
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("+ .CUBE", style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass))
-            }
-            Box(
-                modifier = Modifier
-                    .semantics { contentDescription = "Import batch (.cube)" }
-                    .clickable(role = Role.Button, onClick = onImportBatch)
-                    .sizeIn(minHeight = 36.dp)
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("++ BATCH", style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass))
-            }
+            IrisPillButton("Import .cube", "+ .CUBE", true, highlight = true, accent = IrisPalette.Violet, onClick = onImportSingle)
+            IrisPillButton("Import batch (.cube)", "++ BATCH", true, accent = IrisPalette.Violet, onClick = onImportBatch)
         }
     }
 }
 
 @Composable
 private fun LutPreviewChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    val fg by animateColorAsState(if (selected) Bench.Bone else Bench.InkMuted, label = "lutFg")
-    val bar by animateColorAsState(if (selected) Bench.Brass else Bench.Hairline, label = "lutBar")
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
+    val fg by animateColorAsState(if (selected) IrisPalette.Violet else IrisPalette.InkSecondary, label = "lutFg")
+    val bar by animateColorAsState(if (selected) IrisPalette.Violet else Color.Transparent, label = "lutBar")
     Column(
         modifier = Modifier
             .semantics { contentDescription = label }
-            .border(0.75.dp, if (selected) Bench.Brass.copy(alpha = 0.7f) else Bench.Hairline, SharpShape)
-            .background(if (selected) Bench.BrassSoft else Bench.Recessed, SharpShape)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .sizeIn(minWidth = 64.dp, minHeight = 46.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .luminousGlow(IrisPalette.Violet, enabled = selected, radius = 9.dp, cornerRadius = 16.dp, alpha = 0.45f)
+            .embossedSurface(
+                fill = if (selected) IrisPalette.RaisedActive else IrisPalette.Raised,
+                borderColor = if (selected) IrisPalette.Violet.copy(alpha = 0.85f) else IrisPalette.Border,
+                glowAccent = if (selected) IrisPalette.Violet else null,
+                cornerRadius = 16.dp,
+                borderWidth = if (selected) 1.2.dp else 0.85.dp,
+            )
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.RadioButton) {
+                haptics.click(hapticsOn)
+                onClick()
+            }
+            .sizeIn(minWidth = 66.dp, minHeight = 46.dp)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = label.uppercase(Locale.ROOT),
@@ -342,10 +346,10 @@ private fun LutPreviewChip(label: String, selected: Boolean, onClick: () -> Unit
             style = MaterialTheme.typography.labelMedium.copy(
                 color = fg,
                 fontSize = 10.sp,
-                letterSpacing = 1.0.sp,
+                letterSpacing = 0.7.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             ),
         )
-        Box(Modifier.width(18.dp).height(1.5.dp).background(bar))
+        Box(Modifier.width(18.dp).height(2.dp).background(bar, CapsuleShape))
     }
 }

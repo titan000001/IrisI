@@ -14,9 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,18 +45,27 @@ import java.util.Locale
 private fun SectionCard(index: String, title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp).semantics { heading() },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).semantics { heading() },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(index, style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, letterSpacing = 1.6.sp))
+            Text(index, style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Cyan, letterSpacing = 1.2.sp))
             Text(
                 title.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelSmall.copy(color = Bench.InkMuted, letterSpacing = 1.6.sp),
+                style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted, letterSpacing = 1.2.sp),
             )
         }
-        Hairline(color = Bench.HairlineStrong)
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .embossedSurface(
+                    fill = IrisPalette.Raised,
+                    borderColor = IrisPalette.Border,
+                    cornerRadius = 20.dp,
+                )
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            content = content,
+        )
     }
 }
 
@@ -74,7 +80,7 @@ private fun SettingRow(label: String, action: Modifier, value: @Composable () ->
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium.copy(color = Bench.Bone),
+            style = MaterialTheme.typography.bodyMedium.copy(color = IrisPalette.Ink),
         )
         value()
     }
@@ -98,12 +104,12 @@ private fun <T> Select(
     if (options.isEmpty()) return
     var open by remember { mutableStateOf(false) }
     SettingRow(label, Modifier.clickable(role = Role.Button) { open = true }) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = (if (value in options) format(value) else "Choose").uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelMedium.copy(color = Bench.Brass),
+                style = MaterialTheme.typography.labelMedium.copy(color = IrisPalette.Cyan),
             )
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Bench.InkMuted, modifier = Modifier.size(16.dp))
+            Icon(IrisIcons.ChevronRight, contentDescription = null, tint = IrisPalette.InkMuted, modifier = Modifier.size(16.dp))
         }
     }
     if (open) PickerDialog(label, { open = false }) {
@@ -112,7 +118,7 @@ private fun <T> Select(
 }
 
 @Composable
-private fun RowDivider() = Hairline(color = Bench.Hairline.copy(alpha = 0.7f))
+private fun RowDivider() = Hairline(color = IrisPalette.Border.copy(alpha = 0.5f))
 
 @Composable
 internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dismiss: () -> Unit) {
@@ -121,16 +127,17 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
     CameraSheet("Settings", dismiss, fullScreen = true) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Text(
-                "IRISI  ·  OPTICAL BENCH  ·  REV 1.0",
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall.copy(color = Bench.InkMuted, letterSpacing = 1.6.sp),
+                "IRISI  ·  TACTILE LUMINOUS  ·  M3",
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted, letterSpacing = 1.4.sp),
             )
             listOfNotNull(state.settingsError, state.lookError).forEach { msg ->
                 Text(
                     msg,
-                    Modifier.fillMaxWidth().padding(top = 8.dp).background(Color(0xFF2C110E))
-                        .border(0.75.dp, Bench.Vermilion).padding(10.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion),
+                    Modifier.fillMaxWidth().padding(top = 8.dp)
+                        .embossedSurface(fill = IrisPalette.CoralSoft, borderColor = IrisPalette.Coral, cornerRadius = 16.dp)
+                        .padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.Coral),
                 )
             }
             val lens = state.activeLens ?: return@Column
@@ -217,15 +224,15 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                             send(CameraIntent.SelectLut(lut.takeUnless { it == state.activeLut }))
                         }) {
                             if (state.activeLut == lut) {
-                                Text("ACTIVE", style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass))
+                                Text("ACTIVE", style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Violet))
                             }
                             if (lut.id.startsWith("asset:")) {
-                                Text("BUILT-IN", style = MaterialTheme.typography.labelSmall.copy(color = Bench.InkMuted))
+                                Text("BUILT-IN", style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted))
                             } else {
                                 var confirm by remember(lut) { mutableStateOf(false) }
-                                SheetAction("Remove", color = Bench.Vermilion, icon = Icons.Rounded.DeleteOutline) { confirm = true }
+                                SheetAction("Remove", color = IrisPalette.Coral, icon = IrisIcons.Delete) { confirm = true }
                                 if (confirm) CameraSheet("Remove ${lut.name}?", { confirm = false }) {
-                                    IrisActionButton("Remove imported copy", Icons.Rounded.DeleteOutline, destructive = true) {
+                                    IrisActionButton("Remove imported copy", IrisIcons.Delete, destructive = true) {
                                         confirm = false
                                         send(CameraIntent.RemoveLut(lut))
                                     }

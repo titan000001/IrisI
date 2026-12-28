@@ -20,11 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -101,8 +97,12 @@ internal fun ReviewButton(item: MediaLibraryItem, loader: MediaPreviewLoader, er
     Box(
         modifier = Modifier
             .size(50.dp)
-            .background(Bench.Raised, SharpShape)
-            .border(0.75.dp, Bench.HairlineStrong, SharpShape)
+            .embossedSurface(
+                fill = IrisPalette.Raised,
+                borderColor = IrisPalette.BorderStrong,
+                cornerRadius = 16.dp,
+            )
+            .clip(HudSquircle)
             .semantics { contentDescription = "Quick review"; stateDescription = item.displayName }
             .clickable(role = Role.Button) {
                 open = true
@@ -127,6 +127,7 @@ internal fun ReviewButton(item: MediaLibraryItem, loader: MediaPreviewLoader, er
                 style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, fontSize = 7.5.sp, lineHeight = 10.sp),
             )
         }
+        Box(Modifier.matchParentSize().border(1.dp, IrisPalette.BorderStrong, HudSquircle))
     }
     if (open) QuickReviewSheet(item, loader, error, send) { open = false }
 }
@@ -178,19 +179,19 @@ private fun QuickReviewSheet(
         ) {
             if (confirm) {
                 IrisActionButton("Cancel", primary = false) { confirm = false }
-                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, destructive = true, description = "Confirm delete file") {
+                IrisActionButton("Delete", IrisIcons.Delete, destructive = true, description = "Confirm delete file") {
                     confirm = false
                     send(CameraIntent.DeleteMedia(item.uri))
                 }
             } else {
                 IrisActionButton(
                     label = if (item.isVideo) "Play" else "Open",
-                    icon = if (item.isVideo) Icons.Rounded.PlayArrow else Icons.AutoMirrored.Rounded.OpenInNew,
+                    icon = if (item.isVideo) IrisIcons.Play else IrisIcons.OpenExternal,
                     primary = true,
                     description = if (item.isVideo) "Play" else "Open in Gallery",
                 ) { send(CameraIntent.OpenMedia(item.uri)) }
-                IrisActionButton("Share", Icons.Rounded.Share, primary = false) { send(CameraIntent.ShareMedia(item.uri)) }
-                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, destructive = true) { confirm = true }
+                IrisActionButton("Share", IrisIcons.Share, primary = false) { send(CameraIntent.ShareMedia(item.uri)) }
+                IrisActionButton("Delete", IrisIcons.Delete, destructive = true) { confirm = true }
             }
         }
     }

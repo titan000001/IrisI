@@ -1,6 +1,8 @@
 package dev.iris.viewfinder
 
 import android.content.Context
+import android.graphics.BlurMaskFilter
+import android.graphics.Paint
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -10,7 +12,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -50,18 +51,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.iris.camera.BurstOptions
 import dev.iris.camera.CameraIntent
@@ -79,6 +84,9 @@ import dev.iris.camera.MeteringPoint
 import dev.iris.camera.PreviewSpec
 import dev.iris.camera.RecordingPhase
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader? = null) {
@@ -91,7 +99,7 @@ fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader
 
 @Composable
 private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader?) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(Bench.Void).safeDrawingPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(IrisPalette.Void).safeDrawingPadding()) {
         val landscape = maxWidth > maxHeight && maxWidth >= 540.dp
         val panel = if (landscape) (maxWidth * 0.45f).coerceAtMost(360.dp) else 0.dp
         val lens = state.activeLens
@@ -195,16 +203,21 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                 if (status.isNotBlank()) {
                     Box(
                         modifier = Modifier
-                            .padding(end = if (histogram != null) 140.dp else 0.dp)
-                            .background(if (errors.isEmpty()) Color(0xC8050506) else Color(0xE62C110E))
-                            .border(0.75.dp, if (errors.isEmpty()) Bench.HairlineStrong else Bench.Vermilion)
+                            .padding(end = if (histogram != null) 146.dp else 0.dp)
+                            .embossedSurface(
+                                fill = if (errors.isEmpty()) IrisPalette.GlassFill else Color(0xE026121A),
+                                borderColor = if (errors.isEmpty()) IrisPalette.BorderStrong else IrisPalette.Coral,
+                                glowAccent = if (errors.isEmpty()) null else IrisPalette.Coral,
+                                cornerRadius = 16.dp,
+                            )
+                            .clip(HudSquircle)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Text(
                             status,
                             style = MaterialTheme.typography.bodySmall.copy(
-                                color = if (errors.isEmpty()) Bench.Bone else Bench.Vermilion,
+                                color = if (errors.isEmpty()) IrisPalette.Ink else IrisPalette.Coral,
                             ),
                         )
                     }
@@ -214,15 +227,21 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(92.dp)
-                            .background(Color(0xD8050506), CircleShape)
-                            .border(1.dp, Bench.Brass, CircleShape),
+                            .size(96.dp)
+                            .luminousGlow(IrisPalette.Amber, enabled = true, radius = 16.dp, alpha = 0.55f, isCircle = true)
+                            .embossedSurface(
+                                fill = IrisPalette.GlassFill,
+                                borderColor = IrisPalette.Amber,
+                                glowAccent = IrisPalette.Amber,
+                                cornerRadius = 48.dp,
+                                borderWidth = 1.5.dp,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             countdown.toString(),
                             modifier = Modifier.orientedIcon(),
-                            style = MaterialTheme.typography.displaySmall.copy(color = Bench.Brass),
+                            style = MaterialTheme.typography.displaySmall.copy(color = IrisPalette.Amber),
                         )
                     }
                 }
@@ -231,13 +250,18 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .background(Color(0xE0050506))
-                            .border(0.75.dp, Bench.Brass)
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                            .luminousGlow(IrisPalette.Cyan, enabled = true, radius = 12.dp, cornerRadius = 50.dp, alpha = 0.5f)
+                            .embossedSurface(
+                                fill = IrisPalette.GlassFill,
+                                borderColor = IrisPalette.Cyan,
+                                glowAccent = IrisPalette.Cyan,
+                                cornerRadius = 50.dp,
+                            )
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
                         Text(
                             exposure.targetDurationNs.exposingLabel(),
-                            style = MaterialTheme.typography.labelLarge.copy(color = Bench.Brass),
+                            style = MaterialTheme.typography.labelLarge.copy(color = IrisPalette.Cyan),
                         )
                     }
                 }
@@ -259,16 +283,29 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, media
     val lens = state.activeLens ?: return
     val streaming = state.phase == CameraPhase.STREAMING
     val captures = supportedCaptureModes(lens, state.capture)
+    val manualActive = state.controls.manualExposure || state.controls.focusDistance != null || state.controls.whiteBalance != null
     Column(
-        Modifier.fillMaxWidth().background(Bench.Deck).pointerInput(Unit) { detectTapGestures { } },
+        Modifier
+            .fillMaxWidth()
+            .background(IrisPalette.Surface.copy(alpha = 0.96f), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .pointerInput(Unit) { detectTapGestures { } }
+            .padding(top = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Hairline()
         Column(
             Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (streaming && !state.mode.creative) ManualStrip(lens, state.controls, state.telemetry?.capture, onIntent)
+            if (streaming && !state.mode.creative) {
+                ManualStrip(
+                    lens = lens,
+                    controls = state.controls,
+                    capture = state.telemetry?.capture,
+                    gpuAvailable = state.gpuAvailable,
+                    peakingActive = state.monitoring.showFocusPeaking,
+                    send = onIntent,
+                )
+            }
             val modes = CameraMode.entries.filter { it == state.mode || lens.supportsMode(it, state.gpuAvailable) }
             if (modes.size > 1) {
                 ModeSwitcher(state.mode, modes, !state.busy && !state.presetBusy, onIntent)
@@ -283,7 +320,7 @@ private fun Controls(state: CameraState, onIntent: (CameraIntent) -> Unit, media
             ShutterRow(state, onIntent, mediaLoader) {
                 val ready = streaming && state.message == null && !state.presetBusy
                 when (state.mode) {
-                    CameraMode.PHOTO -> if (captures.isNotEmpty()) PhotoShutter(state.capture, captures, ready, onIntent)
+                    CameraMode.PHOTO -> if (captures.isNotEmpty()) PhotoShutter(state.capture, captures, ready, manualActive, onIntent)
                     CameraMode.VIDEO -> VideoShutter(state.video, ready, onIntent)
                     else -> StartCreative(state.mode, ready, onIntent)
                 }
@@ -318,33 +355,44 @@ private fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supp
     val busy = status.bursting || status.inFlight
     val burstMode = status.mode == CaptureMode.RAW_BURST
     Column(
-        Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } },
+        Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { } }.padding(top = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.Center,
         ) {
-            for (mode in modes) {
-                IrisSegmentItem(
-                    label = mode.label,
-                    selected = mode == status.mode,
-                    enabled = !busy,
-                    compact = true,
-                    minWidthDp = 56,
-                ) { send(CameraIntent.SetCaptureMode(mode)) }
+            IrisSegmentedTrack {
+                for (mode in modes) {
+                    val accent = when (mode) {
+                        CaptureMode.RAW_DNG -> IrisPalette.Amber
+                        CaptureMode.RAW_BURST -> IrisPalette.Coral
+                        CaptureMode.CLEAN_JPEG -> IrisPalette.Cyan
+                    }
+                    IrisSegmentItem(
+                        label = mode.label,
+                        selected = mode == status.mode,
+                        enabled = !busy,
+                        compact = true,
+                        minWidthDp = 58,
+                        accent = accent,
+                    ) { send(CameraIntent.SetCaptureMode(mode)) }
+                }
             }
         }
         if (burstMode && status.mode in modes) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val limit = status.burstLimit
-                IrisPillButton("Limit: ${limit ?: "∞"}", "LIM ${limit ?: "∞"}", !busy, highlight = limit != null) {
+                IrisPillButton("Limit: ${limit ?: "∞"}", "LIM ${limit ?: "∞"}", !busy, highlight = limit != null, accent = IrisPalette.Amber) {
                     send(CameraIntent.SetBurstLimit(BurstOptions.limits.nextAfter(limit)))
                 }
                 if (supportsAeb) {
                     val step = status.burstBracketEvStep
                     val value = if (step == 0f) "OFF" else "±${step.short()}"
-                    IrisPillButton("AEB: $value", "AEB $value", !busy, highlight = step != 0f) {
+                    IrisPillButton("AEB: $value", "AEB $value", !busy, highlight = step != 0f, accent = IrisPalette.Amber) {
                         send(CameraIntent.SetBurstBracketEvStep(BurstOptions.evSteps.nextAfter(step)))
                     }
                 }
@@ -353,8 +401,20 @@ private fun CaptureOptions(modes: List<CaptureMode>, status: CaptureStatus, supp
     }
 }
 
+/**
+ * Multi-layered concentric Photo Shutter with soft luminous pad (#30E3CA cyan in manual/Pro,
+ * #FFFFFF crisp white in Auto, #FF4081 coral pulsing square in burst), embossed outer ring & micro-ticks.
+ */
 @Composable
-private fun PhotoShutter(status: CaptureStatus, modes: List<CaptureMode>, ready: Boolean, send: (CameraIntent) -> Unit) {
+private fun PhotoShutter(
+    status: CaptureStatus,
+    modes: List<CaptureMode>,
+    ready: Boolean,
+    manualActive: Boolean,
+    send: (CameraIntent) -> Unit,
+) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
     val busy = status.bursting || status.inFlight
     val burstMode = status.mode == CaptureMode.RAW_BURST
     val action = when {
@@ -370,45 +430,83 @@ private fun PhotoShutter(status: CaptureStatus, modes: List<CaptureMode>, ready:
     val enabled = status.bursting || (ready && !busy && status.mode in modes)
     val interaction = remember { MutableInteractionSource() }
     val innerSize by animateDpAsState(
-        targetValue = if (status.bursting) 24.dp else 56.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        targetValue = if (status.bursting) 26.dp else 54.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "shutterSize",
     )
     val innerRadius by animateDpAsState(
-        targetValue = if (status.bursting) 2.dp else 28.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        targetValue = if (status.bursting) 8.dp else 27.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "shutterRadius",
     )
+    val accent = when {
+        status.bursting -> IrisPalette.Coral
+        busy -> IrisPalette.Amber
+        manualActive || burstMode -> IrisPalette.Cyan
+        else -> IrisPalette.PureWhite
+    }
     val ringColor by animateColorAsState(
         when {
-            busy -> Bench.Brass
-            enabled -> Bench.Bone
-            else -> Bench.InkDim
+            !enabled -> IrisPalette.InkDim
+            else -> accent.copy(alpha = 0.85f)
         },
         label = "shutterRing",
     )
-    val coreColor by animateColorAsState(
-        when {
-            status.bursting -> Bench.Vermilion
-            busy -> Bench.Brass
-            enabled -> Bench.Bone
-            else -> Bench.Raised
-        },
-        label = "shutterCore",
-    )
+
     Box(
         modifier = Modifier
-            .size(74.dp)
+            .size(80.dp)
             .pressScale(interaction)
-            .clip(CircleShape)
-            .border(2.dp, ringColor, CircleShape)
             .semantics { contentDescription = description }
             .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
+                haptics.bump(hapticsOn)
                 send(action)
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(innerSize).background(coreColor, RoundedCornerShape(innerRadius)))
+        Canvas(Modifier.size(80.dp)) {
+            val outerR = size.minDimension / 2f - 4.dp.toPx()
+            if (enabled) {
+                drawIntoCanvas { canvas ->
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = accent.copy(alpha = 0.34f).toArgb()
+                        style = Paint.Style.STROKE
+                        strokeWidth = 4.dp.toPx()
+                        maskFilter = BlurMaskFilter(9.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                    }
+                    canvas.nativeCanvas.drawCircle(center.x, center.y, outerR, paint)
+                }
+            }
+            // Embossed outer ring
+            drawCircle(
+                color = ringColor,
+                radius = outerR,
+                style = Stroke(width = 2.4.dp.toPx()),
+            )
+            // Tactile knurled micro-ticks along outer bezel
+            for (i in 0 until 24) {
+                val rad = (i * 15.0) * PI / 180.0
+                val inner = Offset(center.x + (outerR - 3.5.dp.toPx()) * cos(rad).toFloat(), center.y + (outerR - 3.5.dp.toPx()) * sin(rad).toFloat())
+                val outer = Offset(center.x + (outerR - 1.dp.toPx()) * cos(rad).toFloat(), center.y + (outerR - 1.dp.toPx()) * sin(rad).toFloat())
+                drawLine(IrisPalette.InkSecondary.copy(alpha = if (enabled) 0.28f else 0.12f), inner, outer, 1.dp.toPx(), StrokeCap.Round)
+            }
+        }
+        // Soft luminous inner pad
+        Box(
+            Modifier
+                .size(innerSize)
+                .luminousGlow(accent, enabled = enabled, radius = 11.dp, cornerRadius = innerRadius, alpha = 0.58f)
+                .background(
+                    brush = if (enabled) {
+                        Brush.radialGradient(
+                            colors = listOf(Color.White, accent.copy(alpha = 0.92f)),
+                        )
+                    } else {
+                        Brush.verticalGradient(listOf(IrisPalette.Raised, IrisPalette.Recessed))
+                    },
+                    shape = RoundedCornerShape(innerRadius),
+                ),
+        )
     }
 }
 
@@ -423,7 +521,7 @@ private fun ShutterRow(
     val busy = state.busy
     var presetsOpen by remember(state.mode, busy) { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp).sizeIn(minHeight = 76.dp),
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 14.dp).sizeIn(minHeight = 82.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -431,7 +529,7 @@ private fun ShutterRow(
             if (!busy && item != null && mediaLoader != null) ReviewButton(item, mediaLoader, state.galleryError, send)
             else if (still.bursting || (still.inFlight && still.mode == CaptureMode.RAW_BURST)) {
                 Text("${still.burstFrameCount} SAVED", Modifier.orientedIcon(),
-                    style = MaterialTheme.typography.labelLarge.copy(color = Bench.Brass))
+                    style = MaterialTheme.typography.labelLarge.copy(color = IrisPalette.Amber))
             }
         }
         shutter()
@@ -445,12 +543,15 @@ private fun ShutterRow(
                         else -> "CAPTURING"
                     }
                     Text(caption, Modifier.orientedIcon(),
-                        style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, textAlign = TextAlign.Center))
+                        style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Amber, textAlign = TextAlign.Center))
                 }
-                else -> IrisPillButton(
-                    title = "PRESET",
-                    value = "PRESETS",
+                else -> SquircleHudButton(
+                    icon = IrisIcons.Presets,
+                    description = "PRESET",
+                    active = false,
                     enabled = !state.presetBusy && state.phase == CameraPhase.STREAMING,
+                    accent = IrisPalette.Violet,
+                    size = 48.dp,
                 ) { presetsOpen = true }
             }
         }
@@ -517,18 +618,27 @@ private fun Preview(spec: PreviewSpec, state: CameraState, onIntent: (CameraInte
             Canvas(Modifier.matchParentSize().then(taps)) {
                 controls.meteringPoint?.takeIf { it.displayRotation == rotation }?.let { point ->
                     val c = Offset(point.x * this.size.width, point.y * this.size.height)
-                    val s = 22.dp.toPx()
-                    val t = 7.dp.toPx()
-                    // Precision rangefinder focus bracket (instead of generic circle)
-                    val ink = Bench.Brass
-                    drawLine(ink, Offset(c.x - s, c.y - s), Offset(c.x - s + t, c.y - s), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x - s, c.y - s), Offset(c.x - s, c.y - s + t), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x + s, c.y - s), Offset(c.x + s - t, c.y - s), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x + s, c.y - s), Offset(c.x + s, c.y - s + t), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x - s, c.y + s), Offset(c.x - s + t, c.y + s), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x - s, c.y + s), Offset(c.x - s, c.y + s - t), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x + s, c.y + s), Offset(c.x + s - t, c.y + s), 1.4.dp.toPx())
-                    drawLine(ink, Offset(c.x + s, c.y + s), Offset(c.x + s, c.y + s - t), 1.4.dp.toPx())
+                    val s = 26.dp.toPx()
+                    val r = 10.dp.toPx()
+                    val ink = IrisPalette.Amber
+                    // Glowing organic corner brackets matching Tactile Material You reticle
+                    drawIntoCanvas { canvas ->
+                        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = ink.copy(alpha = 0.55f).toArgb()
+                            style = Paint.Style.STROKE
+                            strokeWidth = 3.dp.toPx()
+                            strokeCap = Paint.Cap.ROUND
+                            maskFilter = BlurMaskFilter(6.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                        }
+                        canvas.nativeCanvas.drawRoundRect(c.x - s, c.y - s, c.x + s, c.y + s, r, r, p)
+                    }
+                    val arcSz = Size(r * 2f, r * 2f)
+                    val sw = 2.dp.toPx()
+                    drawArc(ink, 180f, 90f, false, Offset(c.x - s, c.y - s), arcSz, style = Stroke(sw, cap = StrokeCap.Round))
+                    drawArc(ink, 270f, 90f, false, Offset(c.x + s - 2 * r, c.y - s), arcSz, style = Stroke(sw, cap = StrokeCap.Round))
+                    drawArc(ink, 0f, 90f, false, Offset(c.x + s - 2 * r, c.y + s - 2 * r), arcSz, style = Stroke(sw, cap = StrokeCap.Round))
+                    drawArc(ink, 90f, 90f, false, Offset(c.x - s, c.y + s - 2 * r), arcSz, style = Stroke(sw, cap = StrokeCap.Round))
+                    drawCircle(ink.copy(alpha = 0.85f), 2.5.dp.toPx(), c)
                 }
             }
         }

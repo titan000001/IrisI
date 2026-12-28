@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,19 +54,19 @@ import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
 import kotlin.math.abs
 
-internal val Accent = Bench.Brass
-internal val Alert = Bench.Vermilion
-internal val Secondary = Bench.InkMuted
-internal val Divider = Bench.Hairline
+internal val Accent = IrisPalette.Cyan
+internal val Alert = IrisPalette.Coral
+internal val Secondary = IrisPalette.InkMuted
+internal val Divider = IrisPalette.Border
 internal val Mono = TextStyle(
-    color = Bench.Bone,
+    color = IrisPalette.Ink,
     fontFamily = FontFamily.Monospace,
     fontFeatureSettings = "tnum",
     fontSize = 11.5.sp,
     lineHeight = 16.sp,
 )
 internal val ActionLabel = TextStyle(
-    color = Bench.Bone,
+    color = IrisPalette.Ink,
     fontSize = 12.sp,
     fontWeight = FontWeight.Medium,
     fontFeatureSettings = "tnum",
@@ -120,15 +119,16 @@ internal fun SheetAction(
     action: () -> Unit,
 ) {
     val fg = when {
-        !enabled -> Bench.InkDim
+        !enabled -> IrisPalette.InkDim
         color != null -> color
-        else -> Bench.Brass
+        else -> IrisPalette.Cyan
     }
     Box(
         modifier = Modifier
             .semantics { contentDescription = description }
+            .clip(HudSquircle)
             .clickable(enabled, role = Role.Button, onClick = action)
-            .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+            .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -139,13 +139,13 @@ internal fun SheetAction(
             if (icon != null) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
             Text(
                 text = label.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelMedium.copy(color = fg, letterSpacing = 1.2.sp),
+                style = MaterialTheme.typography.labelMedium.copy(color = fg, letterSpacing = 0.8.sp),
             )
         }
     }
 }
 
-/** Architectural darkroom sheet with razor hairline border and zero bubbly rounding. */
+/** Organic Material You dark slate sheet with 28dp superellipse top corners and embossed rim. */
 @Composable
 internal fun CameraSheet(
     title: String,
@@ -161,7 +161,7 @@ internal fun CameraSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (fullScreen) Bench.Void else Color(0x99000000))
+                .background(if (fullScreen) IrisPalette.Void else Color(0x9E000000))
                 .safeDrawingPadding()
                 .imePadding()
                 .layout { measurable, constraints ->
@@ -181,42 +181,54 @@ internal fun CameraSheet(
         ) {
             if (!fullScreen) Box(Modifier.matchParentSize().clickable(onClick = dismiss))
             val surfaceModifier = if (fullScreen) Modifier.fillMaxSize()
-            else Modifier.widthIn(max = 560.dp).fillMaxWidth()
-                .border(0.75.dp, Bench.HairlineStrong)
+            else Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .clip(SheetSquircle)
+                .border(1.dp, IrisPalette.BorderStrong, SheetSquircle)
             CompositionLocalProvider(ControlRotation provides { 0f }) {
                 Column(
                     modifier = surfaceModifier
-                        .background(if (fullScreen) Bench.Void else Bench.Deck)
+                        .background(if (fullScreen) IrisPalette.Surface else IrisPalette.Deck)
                         .pointerInput(Unit) { detectTapGestures { } }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (!fullScreen) {
-                        Box(Modifier.padding(bottom = 10.dp).size(32.dp, 2.dp).background(Bench.HairlineStrong))
+                        Box(
+                            Modifier
+                                .padding(bottom = 12.dp)
+                                .size(38.dp, 4.dp)
+                                .background(IrisPalette.BorderStrong, CapsuleShape),
+                        )
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(Modifier.size(width = 3.dp, height = 14.dp).background(Bench.Brass))
+                            Box(
+                                Modifier
+                                    .size(width = 4.dp, height = 18.dp)
+                                    .luminousGlow(IrisPalette.Cyan, enabled = true, radius = 5.dp, cornerRadius = 2.dp, alpha = 0.6f)
+                                    .background(IrisPalette.Cyan, CapsuleShape),
+                            )
                             Text(
-                                text = title.uppercase(Locale.ROOT),
+                                text = title,
                                 modifier = Modifier.semantics { heading() },
                                 style = MaterialTheme.typography.titleLarge.copy(
-                                    color = Bench.Bone,
+                                    color = IrisPalette.Ink,
                                     textAlign = TextAlign.Start,
                                 ),
                             )
                         }
-                        IrisIconButton(Icons.Rounded.Close, "Close", onClick = dismiss)
+                        IrisIconButton(IrisIcons.Close, "Close", onClick = dismiss)
                     }
-                    Hairline(modifier = Modifier.padding(bottom = 6.dp))
                     content()
                 }
             }

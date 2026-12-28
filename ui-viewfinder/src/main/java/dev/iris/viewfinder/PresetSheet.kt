@@ -14,9 +14,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -129,7 +126,7 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
                 style = MaterialTheme.typography.titleMedium.copy(color = Bench.Bone, textAlign = TextAlign.Start))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 IrisActionButton("Cancel", enabled = available, primary = false) { deleting = null }
-                IrisActionButton("Delete", Icons.Rounded.DeleteOutline, available, destructive = true, description = "Confirm delete preset") {
+                IrisActionButton("Delete", IrisIcons.Delete, available, destructive = true, description = "Confirm delete preset") {
                     submit(CameraIntent.DeletePreset(remove.id))
                 }
             }
@@ -144,7 +141,7 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
             )
         }
         state.presetError?.let {
-            Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion))
+            Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.Coral))
         }
         if (remove == null && edit == null) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
@@ -153,43 +150,53 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
                     if (items.isEmpty()) continue
                     Text(
                         if (starter) "STARTERS" else "SAVED",
-                        modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 4.dp),
-                        style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, letterSpacing = 1.6.sp),
+                        modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 6.dp),
+                        style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Cyan, letterSpacing = 1.2.sp),
                     )
-                    Hairline(color = Bench.HairlineStrong)
                     items.forEach { preset ->
                         key(preset.id) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .embossedSurface(
+                                        fill = IrisPalette.Raised,
+                                        borderColor = IrisPalette.Border,
+                                        cornerRadius = 18.dp,
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Column(
                                     Modifier.weight(1f).semantics { contentDescription = preset.name }
                                         .clickable(available, role = Role.Button, onClickLabel = "Apply preset") {
                                             dismiss()
                                             send(CameraIntent.ApplyPreset(preset.id))
-                                        }.sizeIn(minHeight = 56.dp).padding(horizontal = 4.dp, vertical = 10.dp),
+                                        }.sizeIn(minHeight = 52.dp).padding(vertical = 6.dp),
                                     verticalArrangement = Arrangement.Center,
                                 ) {
                                     Text(
                                         preset.name,
-                                        style = MaterialTheme.typography.bodyMedium.copy(color = Bench.Bone, fontWeight = FontWeight.Medium),
+                                        style = MaterialTheme.typography.bodyMedium.copy(color = IrisPalette.Ink, fontWeight = FontWeight.Medium),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         preset.summary(),
-                                        style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted, fontSize = 10.5.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.InkMuted, fontSize = 10.5.sp),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (!starter) {
-                                    IrisIconButton(Icons.Rounded.Edit, "Rename ${preset.name}", enabled = available) { editing = preset }
-                                    IrisIconButton(Icons.Rounded.DeleteOutline, "Delete ${preset.name}", enabled = available, tint = Bench.Vermilion) {
+                                    IrisIconButton(IrisIcons.Edit, "Rename ${preset.name}", enabled = available, accent = IrisPalette.Cyan) { editing = preset }
+                                    IrisIconButton(IrisIcons.Delete, "Delete ${preset.name}", enabled = available, tint = IrisPalette.Coral) {
                                         dialogFocus.clearFocus()
                                         deleting = preset
                                     }
                                 }
                             }
-                            Hairline(color = Bench.Hairline.copy(alpha = 0.7f))
                         }
                     }
                 }

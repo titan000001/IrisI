@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -44,27 +45,25 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 
-internal val FrameRadius = RoundedCornerShape(4.dp)
-internal val SharpShape = RoundedCornerShape(2.dp)
-internal val PillShape = RoundedCornerShape(4.dp)
-internal val CardShape = RoundedCornerShape(0.dp)
-internal val ControlShape = RoundedCornerShape(3.dp)
-
 @Composable
-internal fun Hairline(modifier: Modifier = Modifier, color: Color = Bench.Hairline) {
-    Box(modifier.fillMaxWidth().height(0.75.dp).background(color))
+internal fun Hairline(modifier: Modifier = Modifier, color: Color = IrisPalette.Border.copy(alpha = 0.7f)) {
+    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp).height(0.75.dp).background(color))
 }
 
 @Composable
 internal fun Modifier.pressScale(interaction: MutableInteractionSource): Modifier {
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        targetValue = if (pressed) 0.91f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
         label = "pressScale",
     )
     return graphicsLayer {
@@ -74,8 +73,7 @@ internal fun Modifier.pressScale(interaction: MutableInteractionSource): Modifie
 }
 
 /**
- * Borderless flat typographic rail for mutually exclusive controls (modes, formats, manual strip).
- * No floating pill soup — active item is marked by bone ink + an engraved brass index bar.
+ * Continuous organic capsule track for mutually exclusive controls (modes, formats, tabs).
  */
 @Composable
 internal fun IrisSegmentedTrack(
@@ -83,43 +81,57 @@ internal fun IrisSegmentedTrack(
     content: @Composable RowScope.() -> Unit,
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier
+            .embossedSurface(
+                fill = IrisPalette.Recessed.copy(alpha = 0.92f),
+                borderColor = IrisPalette.Border,
+                cornerRadius = 50.dp,
+                borderWidth = 0.9.dp,
+            )
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         content = content,
     )
 }
 
+/**
+ * Organic capsule/squircle segment item with luminous active glow and embossed rim.
+ */
 @Composable
 internal fun IrisSegmentItem(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
-    @Suppress("UNUSED_PARAMETER") icon: ImageVector? = null,
+    icon: ImageVector? = null,
     description: String = label,
     stateLabel: String? = null,
     minWidthDp: Int = 52,
     compact: Boolean = false,
+    accent: Color = IrisPalette.Cyan,
     onClick: () -> Unit,
 ) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val fg by animateColorAsState(
         targetValue = when {
-            !enabled -> Bench.InkDim
-            selected -> Bench.Bone
-            else -> Bench.InkMuted
+            !enabled -> IrisPalette.InkDim
+            selected -> accent
+            else -> IrisPalette.InkSecondary
         },
         label = "segFg",
     )
-    val barColor by animateColorAsState(
-        targetValue = if (selected) Bench.Brass else Color.Transparent,
-        label = "segBar",
+    val bg by animateColorAsState(
+        targetValue = if (selected) IrisPalette.RaisedActive else Color.Transparent,
+        label = "segBg",
     )
-    val barWidth by animateDpAsState(
-        targetValue = if (selected) 16.dp else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "segBarW",
+    val border by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.85f) else Color.Transparent,
+        label = "segBorder",
     )
+    val radius = if (compact) 16.dp else 20.dp
     Box(
         modifier = Modifier
             .semantics {
@@ -127,23 +139,51 @@ internal fun IrisSegmentItem(
                 if (stateLabel != null) stateDescription = stateLabel
             }
             .pressScale(interaction)
+            .luminousGlow(
+                color = accent,
+                enabled = selected && enabled,
+                radius = 9.dp,
+                cornerRadius = radius,
+                alpha = 0.42f,
+            )
+            .then(
+                if (selected) {
+                    Modifier.embossedSurface(
+                        fill = bg,
+                        borderColor = border,
+                        glowAccent = if (enabled) accent else null,
+                        cornerRadius = radius,
+                        borderWidth = 1.dp,
+                        pressed = pressed,
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clip(RoundedCornerShape(radius))
             .selectable(
                 selected = selected,
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.RadioButton,
-                onClick = onClick,
+                onClick = {
+                    haptics.click(hapticsOn)
+                    onClick()
+                },
             )
-            .sizeIn(minWidth = minWidthDp.dp, minHeight = if (compact) 42.dp else 46.dp)
-            .padding(horizontal = if (compact) 10.dp else 12.dp),
+            .sizeIn(minWidth = minWidthDp.dp, minHeight = if (compact) 36.dp else 42.dp)
+            .padding(horizontal = if (compact) 11.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        Row(
             modifier = Modifier.orientedIcon(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            }
             Text(
                 text = label.uppercase(Locale.ROOT),
                 maxLines = 1,
@@ -152,18 +192,147 @@ internal fun IrisSegmentItem(
                     color = fg,
                     fontSize = if (compact) 10.5.sp else 11.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = 0.9.sp,
                     textAlign = TextAlign.Center,
                 ),
             )
-            Box(Modifier.width(barWidth).height(2.dp).background(barColor))
         }
     }
 }
 
 /**
- * Engraved instrument tag button (pipeline, audio, timer, LUT, video specs).
- * Pure monospace nomenclature with crisp 2dp corners and optional brass index dot.
+ * Floating organic squircle HUD button (icon-led with optional numerical badge or text label).
+ * Matches the Tactile Material You "Luminous HUD Controls" specification.
+ */
+@Composable
+internal fun SquircleHudButton(
+    icon: ImageVector,
+    description: String,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    accent: Color = IrisPalette.Cyan,
+    badge: String? = null,
+    caption: String? = null,
+    stateLabel: String? = null,
+    size: Dp = 44.dp,
+    onClick: () -> Unit,
+) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fg by animateColorAsState(
+        targetValue = when {
+            !enabled -> IrisPalette.InkDim
+            active -> accent
+            else -> IrisPalette.InkSecondary.copy(alpha = 0.78f)
+        },
+        label = "hudFg",
+    )
+    val rim by animateColorAsState(
+        targetValue = when {
+            !enabled -> IrisPalette.Border.copy(alpha = 0.45f)
+            active -> accent.copy(alpha = 0.92f)
+            else -> IrisPalette.Border
+        },
+        label = "hudRim",
+    )
+    val fill by animateColorAsState(
+        targetValue = if (active) IrisPalette.RaisedActive else IrisPalette.GlassFill,
+        label = "hudFill",
+    )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .pressScale(interaction)
+                .luminousGlow(
+                    color = accent,
+                    enabled = active && enabled,
+                    radius = 10.dp,
+                    cornerRadius = 15.dp,
+                    alpha = 0.52f,
+                )
+                .embossedSurface(
+                    fill = fill,
+                    borderColor = rim,
+                    glowAccent = if (active && enabled) accent else null,
+                    cornerRadius = 15.dp,
+                    borderWidth = if (active) 1.25.dp else 0.9.dp,
+                    pressed = pressed,
+                )
+                .clip(HudSquircle)
+                .semantics {
+                    contentDescription = description
+                    if (stateLabel != null) stateDescription = stateLabel
+                }
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptics.click(hapticsOn)
+                        onClick()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.orientedIcon().size(20.dp),
+            )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = (-2).dp, y = (-2).dp)
+                        .background(
+                            color = if (active) accent else IrisPalette.Surface,
+                            shape = CapsuleShape,
+                        )
+                        .border(
+                            0.7.dp,
+                            if (active) IrisPalette.Void.copy(alpha = 0.4f) else IrisPalette.BorderStrong,
+                            CapsuleShape,
+                        )
+                        .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = badge.uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = if (active) IrisPalette.Void else IrisPalette.InkSecondary,
+                            fontSize = 7.5.sp,
+                            lineHeight = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.2.sp,
+                        ),
+                    )
+                }
+            }
+        }
+        if (caption != null) {
+            Text(
+                text = caption.uppercase(Locale.ROOT),
+                maxLines = 1,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = if (active) accent else IrisPalette.InkMuted,
+                    fontSize = 8.5.sp,
+                    letterSpacing = 0.5.sp,
+                ),
+            )
+        }
+    }
+}
+
+/**
+ * Embossed organic squircle pill button for HUD metadata controls (pipeline, audio, timer, LUT, specs).
  */
 @Composable
 internal fun IrisPillButton(
@@ -171,18 +340,30 @@ internal fun IrisPillButton(
     value: String,
     enabled: Boolean,
     highlight: Boolean = false,
-    @Suppress("UNUSED_PARAMETER") icon: ImageVector? = null,
+    icon: ImageVector? = null,
     badge: String? = null,
+    accent: Color = IrisPalette.Cyan,
     onClick: () -> Unit,
 ) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val fg by animateColorAsState(
         targetValue = when {
-            !enabled -> Bench.InkDim
-            highlight -> Bench.Brass
-            else -> Bench.Bone
+            !enabled -> IrisPalette.InkDim
+            highlight -> accent
+            else -> IrisPalette.Ink
         },
         label = "tagFg",
+    )
+    val rim by animateColorAsState(
+        targetValue = when {
+            !enabled -> IrisPalette.Border.copy(alpha = 0.45f)
+            highlight -> accent.copy(alpha = 0.85f)
+            else -> IrisPalette.Border
+        },
+        label = "tagRim",
     )
     Box(
         modifier = Modifier
@@ -191,15 +372,34 @@ internal fun IrisPillButton(
                 stateDescription = listOfNotNull(value, badge).joinToString(" · ")
             }
             .pressScale(interaction)
-            .sizeIn(minWidth = 48.dp, minHeight = 42.dp)
+            .luminousGlow(
+                color = accent,
+                enabled = highlight && enabled,
+                radius = 9.dp,
+                cornerRadius = 16.dp,
+                alpha = 0.42f,
+            )
+            .embossedSurface(
+                fill = if (highlight) IrisPalette.RaisedActive else IrisPalette.Raised,
+                borderColor = rim,
+                glowAccent = if (highlight && enabled) accent else null,
+                cornerRadius = 16.dp,
+                borderWidth = if (highlight) 1.15.dp else 0.9.dp,
+                pressed = pressed,
+            )
+            .clip(HudSquircle)
+            .sizeIn(minWidth = 48.dp, minHeight = 38.dp)
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.click(hapticsOn)
+                    onClick()
+                },
             )
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -207,18 +407,20 @@ internal fun IrisPillButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (highlight) {
-                Box(Modifier.size(4.5.dp).background(Bench.Brass, CircleShape))
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            } else if (highlight) {
+                Box(Modifier.size(5.dp).background(accent, CircleShape))
             }
             Text(
                 text = value.uppercase(Locale.ROOT),
-                modifier = if (badge != null) Modifier.widthIn(max = 128.dp) else Modifier,
-                maxLines = if (badge == null) 2 else 1,
+                modifier = if (badge != null) Modifier.widthIn(max = 120.dp) else Modifier,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelMedium.copy(
                     color = fg,
-                    fontSize = 10.5.sp,
-                    letterSpacing = 1.1.sp,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.7.sp,
                     fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
                     textAlign = TextAlign.Center,
                 ),
@@ -227,12 +429,13 @@ internal fun IrisPillButton(
                 Text(
                     text = badge.uppercase(Locale.ROOT),
                     modifier = Modifier
-                        .border(0.75.dp, Bench.Brass.copy(alpha = 0.7f), SharpShape)
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                        .background(accent.copy(alpha = 0.18f), CapsuleShape)
+                        .border(0.75.dp, accent.copy(alpha = 0.75f), CapsuleShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = Bench.Brass,
-                        fontSize = 8.5.sp,
-                        letterSpacing = 1.0.sp,
+                        color = accent,
+                        fontSize = 8.sp,
+                        letterSpacing = 0.6.sp,
                     ),
                 )
             }
@@ -241,7 +444,7 @@ internal fun IrisPillButton(
 }
 
 /**
- * Minimal unboxed optical glyph trigger (Settings, Close, Torch, Edit, Delete).
+ * Tactile embossed squircle icon trigger (Settings, Close, Torch, Edit, Delete).
  */
 @Composable
 internal fun IrisIconButton(
@@ -250,26 +453,49 @@ internal fun IrisIconButton(
     active: Boolean = false,
     enabled: Boolean = true,
     tint: Color? = null,
+    accent: Color = IrisPalette.Cyan,
     onClick: () -> Unit,
 ) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val activeAccent = tint ?: accent
     val fg = tint ?: when {
-        !enabled -> Bench.InkDim
-        active -> Bench.Brass
-        else -> Bench.Bone
+        !enabled -> IrisPalette.InkDim
+        active -> activeAccent
+        else -> IrisPalette.Ink
     }
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(40.dp)
             .pressScale(interaction)
-            .clip(SharpShape)
+            .luminousGlow(
+                color = activeAccent,
+                enabled = active && enabled,
+                radius = 8.dp,
+                cornerRadius = 14.dp,
+                alpha = 0.45f,
+            )
+            .embossedSurface(
+                fill = if (active) IrisPalette.RaisedActive else IrisPalette.Raised.copy(alpha = 0.85f),
+                borderColor = if (active) activeAccent.copy(alpha = 0.85f) else IrisPalette.Border,
+                glowAccent = if (active && enabled) activeAccent else null,
+                cornerRadius = 14.dp,
+                borderWidth = if (active) 1.15.dp else 0.85.dp,
+                pressed = pressed,
+            )
+            .clip(RoundedCornerShape(14.dp))
             .semantics { contentDescription = description }
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.click(hapticsOn)
+                    onClick()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -277,13 +503,13 @@ internal fun IrisIconButton(
             imageVector = icon,
             contentDescription = null,
             tint = fg,
-            modifier = Modifier.orientedIcon().size(19.dp),
+            modifier = Modifier.orientedIcon().size(18.dp),
         )
     }
 }
 
 /**
- * Architectural monograph option row with hairline divider and brass index dot.
+ * Organic rounded option row with luminous cyan indicator ring.
  */
 @Composable
 internal fun IrisRadioRow(
@@ -291,43 +517,76 @@ internal fun IrisRadioRow(
     selected: Boolean,
     note: String? = null,
     enabled: Boolean = true,
+    accent: Color = IrisPalette.Cyan,
     onClick: () -> Unit,
 ) {
-    val bg by animateColorAsState(
-        targetValue = if (selected) Bench.BrassSoft else Color.Transparent,
-        label = "radioBg",
-    )
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     val fg = when {
-        !enabled -> Bench.InkDim
-        selected -> Bench.Bone
-        else -> Bench.Bone.copy(alpha = 0.84f)
+        !enabled -> IrisPalette.InkDim
+        selected -> IrisPalette.Ink
+        else -> IrisPalette.InkSecondary
     }
-    Column(Modifier.fillMaxWidth()) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .luminousGlow(
+                color = accent,
+                enabled = selected && enabled,
+                radius = 7.dp,
+                cornerRadius = 16.dp,
+                alpha = 0.25f,
+            )
+            .embossedSurface(
+                fill = if (selected) IrisPalette.RaisedActive else IrisPalette.Raised.copy(alpha = 0.65f),
+                borderColor = if (selected) accent.copy(alpha = 0.78f) else IrisPalette.Border.copy(alpha = 0.75f),
+                glowAccent = if (selected && enabled) accent else null,
+                cornerRadius = 16.dp,
+                borderWidth = if (selected) 1.1.dp else 0.8.dp,
+                pressed = pressed,
+            )
+            .clip(HudSquircle)
+            .semantics { contentDescription = label }
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = {
+                    haptics.click(hapticsOn)
+                    onClick()
+                },
+            )
+            .sizeIn(minHeight = 50.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(bg)
-                .semantics { contentDescription = label }
-                .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-                .sizeIn(minHeight = 52.dp)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
-                    .background(if (selected) Bench.Brass else Color.Transparent, CircleShape)
+                    .size(18.dp)
+                    .luminousGlow(accent, enabled = selected && enabled, radius = 5.dp, alpha = 0.6f, isCircle = true)
                     .border(
-                        1.dp,
-                        when {
-                            !enabled -> Bench.InkDim
-                            selected -> Bench.Brass
-                            else -> Bench.HairlineStrong
+                        width = if (selected) 2.dp else 1.5.dp,
+                        color = when {
+                            !enabled -> IrisPalette.InkDim
+                            selected -> accent
+                            else -> IrisPalette.Muted
                         },
-                        CircleShape,
+                        shape = CircleShape,
                     ),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Box(Modifier.size(8.dp).background(accent, CircleShape))
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
@@ -340,43 +599,55 @@ internal fun IrisRadioRow(
                     Text(
                         text = note.uppercase(Locale.ROOT),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = Bench.Brass,
-                            fontSize = 9.5.sp,
+                            color = accent,
+                            fontSize = 9.sp,
                         ),
                     )
                 }
             }
         }
-        Hairline(color = Bench.Hairline.copy(alpha = 0.7f))
     }
 }
 
 /**
- * Crisp rectangular machined switch for the Settings monograph.
+ * Tactile Material You capsule switch with luminous glowing thumb.
  */
 @Composable
-internal fun BenchSwitch(checked: Boolean) {
-    val trackBg by animateColorAsState(if (checked) Bench.Brass else Bench.Raised, label = "swTrack")
-    val thumbX by animateDpAsState(if (checked) 18.dp else 2.dp, label = "swThumb")
-    val border by animateColorAsState(if (checked) Bench.Brass else Bench.HairlineStrong, label = "swBorder")
+internal fun BenchSwitch(checked: Boolean, accent: Color = IrisPalette.Cyan) {
+    val trackBg by animateColorAsState(if (checked) accent.copy(alpha = 0.25f) else IrisPalette.Recessed, label = "swTrack")
+    val thumbX by animateDpAsState(
+        targetValue = if (checked) 22.dp else 4.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "swThumb",
+    )
+    val border by animateColorAsState(if (checked) accent else IrisPalette.BorderStrong, label = "swBorder")
     Box(
         modifier = Modifier
-            .size(width = 38.dp, height = 20.dp)
-            .background(trackBg, SharpShape)
-            .border(0.75.dp, border, SharpShape),
+            .size(width = 46.dp, height = 26.dp)
+            .luminousGlow(accent, enabled = checked, radius = 8.dp, cornerRadius = 13.dp, alpha = 0.45f)
+            .background(trackBg, CapsuleShape)
+            .border(1.1.dp, border, CapsuleShape),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
                 .padding(start = thumbX)
-                .size(width = 16.dp, height = 14.dp)
-                .background(if (checked) Bench.Void else Bench.Bone, SharpShape),
+                .size(18.dp)
+                .luminousGlow(accent, enabled = checked, radius = 5.dp, alpha = 0.7f, isCircle = true)
+                .background(
+                    brush = if (checked) {
+                        Brush.radialGradient(listOf(Color.White, accent))
+                    } else {
+                        Brush.verticalGradient(listOf(IrisPalette.InkSecondary, IrisPalette.Muted))
+                    },
+                    shape = CircleShape,
+                ),
         )
     }
 }
 
 /**
- * Sharp machined action button for primary/secondary/destructive actions.
+ * Organic squircle action button with tactile embossed rim and luminous active glow.
  */
 @Composable
 internal fun IrisActionButton(
@@ -386,42 +657,64 @@ internal fun IrisActionButton(
     primary: Boolean = true,
     destructive: Boolean = false,
     description: String = label,
+    accent: Color = IrisPalette.Cyan,
     onClick: () -> Unit,
 ) {
+    val haptics = rememberTactileHaptics()
+    val hapticsOn = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val bg = when {
-        !enabled -> Bench.Raised
-        destructive -> Color(0xFF2C110E)
-        primary -> Bench.Bone
-        else -> Color.Transparent
+    val pressed by interaction.collectIsPressedAsState()
+    val effectiveAccent = if (destructive) IrisPalette.Coral else accent
+    val fill = when {
+        !enabled -> IrisPalette.Raised.copy(alpha = 0.55f)
+        destructive -> IrisPalette.CoralSoft
+        primary -> effectiveAccent
+        else -> IrisPalette.Raised
     }
-    val border = when {
-        !enabled -> Bench.Hairline
-        destructive -> Bench.Vermilion.copy(alpha = 0.7f)
-        primary -> Bench.Bone
-        else -> Bench.HairlineStrong
+    val rim = when {
+        !enabled -> IrisPalette.Border
+        destructive -> IrisPalette.Coral.copy(alpha = 0.85f)
+        primary -> effectiveAccent
+        else -> IrisPalette.BorderStrong
     }
     val fg = when {
-        !enabled -> Bench.InkDim
-        destructive -> Bench.Vermilion
-        primary -> Bench.Void
-        else -> Bench.Bone
+        !enabled -> IrisPalette.InkDim
+        destructive -> IrisPalette.Coral
+        primary -> IrisPalette.Void
+        else -> IrisPalette.Ink
     }
     Box(
         modifier = Modifier
             .semantics { contentDescription = description }
             .pressScale(interaction)
-            .sizeIn(minWidth = 64.dp, minHeight = 44.dp)
-            .background(bg, FrameRadius)
-            .border(0.75.dp, border, FrameRadius)
+            .luminousGlow(
+                color = effectiveAccent,
+                enabled = enabled && (primary || destructive),
+                radius = 10.dp,
+                cornerRadius = 18.dp,
+                alpha = if (primary) 0.45f else 0.32f,
+            )
+            .embossedSurface(
+                fill = fill,
+                borderColor = rim,
+                glowAccent = if (enabled && destructive) IrisPalette.Coral else null,
+                cornerRadius = 18.dp,
+                borderWidth = 1.dp,
+                pressed = pressed,
+            )
+            .clip(FrameRadius)
+            .sizeIn(minWidth = 68.dp, minHeight = 44.dp)
             .clickable(
                 enabled = enabled,
                 interactionSource = interaction,
                 indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.click(hapticsOn)
+                    onClick()
+                },
             )
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -430,14 +723,14 @@ internal fun IrisActionButton(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
             }
             Text(
                 text = label.uppercase(Locale.ROOT),
                 style = MaterialTheme.typography.labelMedium.copy(
                     color = fg,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.2.sp,
+                    letterSpacing = 0.9.sp,
                 ),
             )
         }
