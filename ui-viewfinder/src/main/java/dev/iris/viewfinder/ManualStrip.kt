@@ -159,8 +159,11 @@ internal fun shutterTab(requested: Long?, preview: Long?): String =
     if (requested != null && preview != null && preview > 0 && requested > preview * 1.05)
         "SS " + requested.shutter() else "SS"
 
-private fun Long.shutterLabel(): String {
-    if (this >= 1_000_000_000L) return BigDecimal.valueOf(this, 9).stripTrailingZeros().toPlainString() + "s"
+internal fun Long.shutterLabel(): String {
+    if (this >= 1_000_000_000L) {
+        val rounded = (this / 1e8).roundToLong()
+        return BigDecimal.valueOf(rounded, 1).stripTrailingZeros().toPlainString() + "s"
+    }
     val denominator = 1e9 / this
     return if (denominator < 10) "1/${((denominator * 10).roundToInt() / 10f).short()}"
     else "1/${denominator.roundToLong()}"

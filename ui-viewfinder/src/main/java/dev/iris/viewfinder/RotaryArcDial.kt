@@ -560,8 +560,9 @@ internal fun DualExposureWheel(
                 val style = TextStyle(color = IrisPalette.Amber.copy(alpha = 0.85f), fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
                 for (i in 0 until steps) {
                     val idx = if (steps == 1) 0 else (isoStops.lastIndex * i / (steps - 1f)).roundToInt()
-                    val deg = startDeg + sweepDeg * (idx.toFloat() / isoStops.lastIndex.coerceAtLeast(1))
-                    val p = pointOnArc(center, outerR - 13.dp.toPx(), deg)
+                    val t = if (steps == 1) 0.5f else i / (steps - 1f)
+                    val deg = (startDeg + 4f) + (sweepDeg - 8f) * t
+                    val p = pointOnArc(center, outerR - 14.dp.toPx(), deg)
                     val m = measurer.measure(formatIso(isoStops[idx]), style, maxLines = 1)
                     drawText(m, topLeft = Offset(p.x - m.size.width / 2f, p.y - m.size.height / 2f))
                 }
@@ -579,13 +580,19 @@ internal fun DualExposureWheel(
                 drawCircle(Color.White, 2.5.dp.toPx(), shutPos)
 
                 val steps = minOf(5, shutterStops.size)
-                val style = TextStyle(color = IrisPalette.Cyan.copy(alpha = 0.88f), fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+                val style = TextStyle(color = IrisPalette.Cyan.copy(alpha = 0.88f), fontSize = 8.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
                 for (i in 0 until steps) {
                     val idx = if (steps == 1) 0 else (shutterStops.lastIndex * i / (steps - 1f)).roundToInt()
-                    val deg = startDeg + sweepDeg * (idx.toFloat() / shutterStops.lastIndex.coerceAtLeast(1))
-                    val p = pointOnArc(center, innerR - 13.dp.toPx(), deg)
+                    val t = if (steps == 1) 0.5f else i / (steps - 1f)
+                    val deg = (startDeg + 6f) + (sweepDeg - 12f) * t
+                    val p = pointOnArc(center, innerR - 15.dp.toPx(), deg)
                     val m = measurer.measure(formatShutter(shutterStops[idx]), style, maxLines = 1)
-                    drawText(m, topLeft = Offset(p.x - m.size.width / 2f, p.y - m.size.height / 2f))
+                    val x = when {
+                        steps > 1 && i == 0 -> p.x - m.size.width * 0.15f
+                        steps > 1 && i == steps - 1 -> p.x - m.size.width * 0.85f
+                        else -> p.x - m.size.width / 2f
+                    }
+                    drawText(m, topLeft = Offset(x, p.y - m.size.height / 2f))
                 }
             }
         }

@@ -56,6 +56,16 @@ class ViewfinderStatusTest {
         assertEquals("SS", shutterTab(33_333_333, 33_330_682))
         assertEquals("SS", shutterTab(null, 33_330_682))
         assertEquals("SS", shutterTab(4_000_000_000, null))
+        assertEquals("8.3s", 8_310_343_667L.shutterLabel())
+        assertEquals("4s", 4_000_000_000L.shutterLabel())
+        assertEquals("1/60", 16_666_667L.shutterLabel())
+    }
+
+    @Test fun compactVideoLabelsPreserveBitDepthInStatusBar() {
+        assertEquals("4K", Dimensions(3840, 2160).compactVideoPixels())
+        assertEquals("1080p", Dimensions(1920, 1080).compactVideoPixels())
+        assertEquals("720p", Dimensions(1280, 720).compactVideoPixels())
+        assertEquals("2560×1920", Dimensions(2560, 1920).compactVideoPixels())
     }
 
     @Test fun compactFormatFollowsLiveDepthAndDropsOnlyWarnDuringVideo() {

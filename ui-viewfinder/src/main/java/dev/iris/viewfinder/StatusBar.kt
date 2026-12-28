@@ -70,6 +70,13 @@ internal data class StatusFields(
 
 private fun Dimensions.pixels() = "${width}×$height"
 
+internal fun Dimensions.compactVideoPixels() = when {
+    width == 3840 && height == 2160 -> "4K"
+    width == 1920 && height == 1080 -> "1080p"
+    width == 1280 && height == 720 -> "720p"
+    else -> pixels()
+}
+
 internal fun CameraState.statusFields(): StatusFields {
     val raw = telemetry?.capture
     val live = video.gpu
@@ -79,14 +86,14 @@ internal fun CameraState.statusFields(): StatusFields {
         CameraMode.VIDEO -> option?.let {
             val depth = live?.outputBits ?: if (it.main10) 10 else 8
             val gate = if (it.openGate) "OG " else ""
-            "$gate${(live?.output ?: it.size).pixels()} ${it.fps}p ${depth}b"
+            "$gate${(live?.output ?: it.size).compactVideoPixels()} ${it.fps}p ${depth}b"
         }
         CameraMode.TIMELAPSE -> preview?.outputSize?.let { size ->
             val depth = activeLens?.timelapseOptions?.firstOrNull {
                 it.size == size && it.fps == creative.timelapseOutputFps &&
                     (it.profile == ColorProfile.LOG) == (creative.timelapseProfile == TimelapseProfile.LOG_10BIT)
             }?.let { if (it.main10) " 10b" else " 8b" }.orEmpty()
-            "${size.pixels()} ${creative.timelapseOutputFps}p$depth"
+            "${size.compactVideoPixels()} ${creative.timelapseOutputFps}p$depth"
         }
         CameraMode.LIGHT_PAINT -> preview?.outputSize?.pixels()
     }
