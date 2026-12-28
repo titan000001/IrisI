@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
@@ -124,7 +125,12 @@ internal fun ReviewButton(item: MediaLibraryItem, loader: MediaPreviewLoader, er
                     .fillMaxWidth()
                     .background(Color(0xD8000000))
                     .padding(vertical = 1.dp),
-                style = MaterialTheme.typography.labelSmall.copy(color = Bench.Brass, fontSize = 7.5.sp, lineHeight = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = Bench.Brass,
+                    fontSize = 7.5.sp,
+                    lineHeight = 10.sp,
+                    textAlign = TextAlign.Center,
+                ),
             )
         }
         Box(Modifier.matchParentSize().border(1.dp, IrisPalette.BorderStrong, HudSquircle))

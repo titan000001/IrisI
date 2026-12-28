@@ -351,7 +351,7 @@ internal fun IrisPillButton(
     val pressed by interaction.collectIsPressedAsState()
     val fg by animateColorAsState(
         targetValue = when {
-            !enabled -> IrisPalette.InkDim
+            !enabled -> IrisPalette.InkMuted
             highlight -> accent
             else -> IrisPalette.Ink
         },
@@ -410,7 +410,7 @@ internal fun IrisPillButton(
             if (icon != null) {
                 Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
             } else if (highlight) {
-                Box(Modifier.size(5.dp).background(accent, CircleShape))
+                Box(Modifier.size(5.dp).background(accent.copy(alpha = if (enabled) 1f else 0.55f), CircleShape))
             }
             Text(
                 text = value.uppercase(Locale.ROOT),

@@ -9,10 +9,17 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 
-internal data class EncoderChoice(val name: String, val mime: String, val bitrateRange: IntRange)
+internal data class EncoderChoice(
+    val name: String,
+    val mime: String,
+    val bitrateRange: IntRange,
+    val main10: Boolean = true,
+)
 
 internal object EncodedVideoProbe {
     private data class Encoder(val info: MediaCodecInfo, val mime: String, val caps: CodecCapabilities)
+
+    private val hevcProfiles = listOf(CodecProfileLevel.HEVCProfileMain10, CodecProfileLevel.HEVCProfileMain)
 
     private val encoders by lazy {
         val mimes = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC)
@@ -26,16 +33,29 @@ internal object EncodedVideoProbe {
         )
     }
 
+    internal fun profileFor(main10: Boolean): Int =
+        if (main10) CodecProfileLevel.HEVCProfileMain10 else CodecProfileLevel.HEVCProfileMain
+
+    internal fun allowedProfiles(main10: Boolean): List<ColorProfile> =
+        if (main10) ColorProfile.entries else listOf(ColorProfile.REC_709)
+
     fun find(size: Dimensions, fps: Int): EncoderChoice? {
-        for (encoder in encoders) {
-            val video = encoder.caps.videoCapabilities ?: continue
-            if (encoder.caps.profileLevels.none { it.profile == CodecProfileLevel.HEVCProfileMain10 }) continue
-            if (!runCatching {
-                    video.areSizeAndRateSupported(size.width, size.height, fps.toDouble())
-                }.getOrDefault(false)) continue
-            val range = video.bitrateRange
-            if (range.upper > 0) return EncoderChoice(encoder.info.name, encoder.mime,
-                range.lower.coerceAtLeast(1)..range.upper)
+        for (targetProfile in hevcProfiles) {
+            val main10 = targetProfile == CodecProfileLevel.HEVCProfileMain10
+            for (encoder in encoders) {
+                val video = encoder.caps.videoCapabilities ?: continue
+                if (encoder.caps.profileLevels.none { it.profile == targetProfile }) continue
+                if (!runCatching {
+                        video.areSizeAndRateSupported(size.width, size.height, fps.toDouble())
+                    }.getOrDefault(false)) continue
+                val range = video.bitrateRange
+                if (range.upper > 0) return EncoderChoice(
+                    encoder.info.name,
+                    encoder.mime,
+                    range.lower.coerceAtLeast(1)..range.upper,
+                    main10 = main10,
+                )
+            }
         }
         return null
     }
@@ -55,7 +75,7 @@ internal object EncodedVideoProbe {
                 setInteger(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT, 1)
             }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_PROFILE, CodecProfileLevel.HEVCProfileMain10)
+            setInteger(MediaFormat.KEY_PROFILE, profileFor(option.main10))
             val cbr = EncoderCapabilities.BITRATE_MODE_CBR
             if (encoder.caps.encoderCapabilities?.isBitrateModeSupported(cbr) == true) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, cbr)

@@ -172,7 +172,9 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                 }
                 val choices = video.filter { it.pipeline == s.pipeline }.ifEmpty { video }
                 RowDivider()
-                Select("Default video pipeline", s.pipeline, video.map { it.pipeline }.distinct(), { it.label(true) }) {
+                Select("Default video pipeline", s.pipeline, video.map { it.pipeline }.distinct(), {
+                    it.label(video.any { option -> option.pipeline == it && option.main10 })
+                }) {
                     save(s.copy(pipeline = it))
                 }
                 RowDivider()
@@ -245,7 +247,7 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IrisActionButton("+ .cube", primary = false) { send(CameraIntent.PickLut) }
-                        IrisActionButton("++ Batch", primary = true, description = "Import batch (.cube)") {
+                        IrisActionButton("Batch import", primary = true, description = "Import batch (.cube)") {
                             send(CameraIntent.PickLuts)
                         }
                     }

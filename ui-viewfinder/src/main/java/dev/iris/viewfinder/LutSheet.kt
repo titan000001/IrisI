@@ -307,8 +307,8 @@ internal fun LutPreviewBottomBar(
                     accent = IrisPalette.Amber,
                 ) { onToggleBake(!baked) }
             }
-            IrisPillButton("Import .cube", "+ .CUBE", true, highlight = true, accent = IrisPalette.Violet, onClick = onImportSingle)
-            IrisPillButton("Import batch (.cube)", "++ BATCH", true, accent = IrisPalette.Violet, onClick = onImportBatch)
+            IrisPillButton("Import .cube", "ADD .CUBE", true, highlight = true, accent = IrisPalette.Violet, onClick = onImportSingle)
+            IrisPillButton("Import batch (.cube)", "+ BATCH", true, accent = IrisPalette.Violet, onClick = onImportBatch)
         }
     }
 }

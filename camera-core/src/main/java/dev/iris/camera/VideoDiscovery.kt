@@ -94,7 +94,7 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
                             .thenByDescending { it.first }) ?: continue
                     val key = size to fps
                     if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
-                    val codec = encoders[key] ?: continue
+                    val codec = encoders[key]?.takeIf { it.main10 } ?: continue
                     for (profile in listOf(ColorProfile.LOG, ColorProfile.REC_709)) {
                         options += VideoOption(size, false, fps, profile, codec.name, codec.mime,
                             codec.bitrateRange, route, rate, main10 = true)
@@ -140,10 +140,10 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
                 val key = size to fps
                 if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
                 val codec = encoders[key] ?: return
-                for (profile in ColorProfile.entries) {
+                for (profile in EncodedVideoProbe.allowedProfiles(codec.main10)) {
                     if (profile == ColorProfile.HLG_10BIT && DynamicRangeProfiles.HLG10 !in child.constraints) continue
                     add(VideoOption(size, false, fps, profile, codec.name, codec.mime, codec.bitrateRange,
-                        route, range, pipeline = pipeline, inputSize = input, main10 = true))
+                        route, range, pipeline = pipeline, inputSize = input, main10 = codec.main10))
                 }
             }
             for ((size) in EncodedVideoLadder.candidates(clean.toList(), lens.activeArray)) {

@@ -66,4 +66,17 @@ class EncodedVideoGeometryTest {
         }
         assertFalse(result.second.nonBlack)
     }
+
+    @Test fun eightBitFallbackAllowsRec709OnlyAndMapsMainProfile() {
+        assertEquals(listOf(ColorProfile.REC_709), EncodedVideoProbe.allowedProfiles(main10 = false))
+        assertEquals(ColorProfile.entries, EncodedVideoProbe.allowedProfiles(main10 = true))
+        assertEquals(
+            android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+            EncodedVideoProbe.profileFor(main10 = false),
+        )
+        assertEquals(
+            android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+            EncodedVideoProbe.profileFor(main10 = true),
+        )
+    }
 }
