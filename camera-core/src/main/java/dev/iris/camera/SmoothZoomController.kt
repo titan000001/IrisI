@@ -8,6 +8,32 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 
+/** Smooth relative changes in field of view independently of the input event rate. */
+internal fun followZoom(previous: Float, target: Float, seconds: Double): Float {
+    if (previous == target) return target
+    val delta = ln(target.toDouble() / previous)
+    if (abs(delta) < 0.001) return target
+    val alpha = 1.0 - exp(-seconds / 0.035)
+    // A lifted finger or reset can jump the target by several stops in a single event.
+    val step = (delta * alpha).coerceIn(-4.5 * seconds, 4.5 * seconds)
+    return (previous * exp(step)).toFloat().coerceIn(minOf(previous, target), maxOf(previous, target))
+}
+
+/** Single writer on the frame thread. Skipping input events cannot queue stale zoom steps. */
+internal class FrameZoom(initial: Float = 1f) {
+    @Volatile var target = initial
+    @Volatile var applied = initial
+        private set
+    private var lastNs = 0L
+
+    fun sample(nowNs: Long): Float {
+        val seconds = if (lastNs == 0L) 1.0 / 60.0 else ((nowNs - lastNs) * 1e-9).coerceIn(0.0, 0.05)
+        lastNs = maxOf(nowNs, lastNs)
+        applied = followZoom(applied, target, seconds)
+        return applied
+    }
+}
+
 /** Do not overshoot a target on a boundary or reverse a ramp after clearing a deadband. */
 internal fun zoomStep(prev: Float, next: Float, target: Float, boundaries: List<Float>): Float {
     val forward = target >= prev
@@ -38,7 +64,6 @@ class SmoothZoomController(
 
     companion object {
         private const val EASE_DURATION_MS = 300.0
-        private const val TAU_SEC = 0.035
     }
 
     init { require(minZoom.isFinite() && maxZoom.isFinite() && minZoom > 0f && minZoom <= maxZoom) }
@@ -124,11 +149,8 @@ class SmoothZoomController(
             nextRaw = exp(l0 + (l1 - l0) * ease).toFloat()
             done = u >= 1.0
         } else {
-            val alpha = (1.0 - exp(-dtSec / TAU_SEC)).toFloat()
-            val l0 = ln(prev.toDouble())
-            val l1 = ln(targetZoom.toDouble())
-            nextRaw = exp(l0 + (l1 - l0) * alpha).toFloat()
-            done = abs(nextRaw - targetZoom) < 0.008f
+            nextRaw = followZoom(prev, targetZoom, dtSec)
+            done = nextRaw == targetZoom
         }
 
         val next = clamp(if (done) targetZoom else skipDeadband(prev, nextRaw))

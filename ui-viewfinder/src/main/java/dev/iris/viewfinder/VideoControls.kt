@@ -1,23 +1,7 @@
 package dev.iris.viewfinder
 
-import android.graphics.BlurMaskFilter
-import android.graphics.Paint
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,29 +20,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.iris.camera.AudioCapabilities
 import dev.iris.camera.AudioSettings
 import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraMode
+import dev.iris.camera.CameraState
 import dev.iris.camera.ColorProfile
 import dev.iris.camera.Dimensions
 import dev.iris.camera.MicSource
 import dev.iris.camera.RecordingPhase
 import dev.iris.camera.VideoCapabilities
+import dev.iris.camera.VideoOption
 import dev.iris.camera.VideoPipelineMode
 import dev.iris.camera.VideoStatus
 import java.math.BigDecimal
@@ -69,12 +41,12 @@ import java.util.Locale
 
 private fun Dimensions.label() = "${width}×$height"
 internal fun Int.mbps() = "${BigDecimal.valueOf(toLong(), 6).stripTrailingZeros().toPlainString()} Mbps"
-private fun Int.khz() = "${(this / 1000f).toString().removeSuffix(".0")} kHz"
-private fun Int.kbps() = "${this / 1000} kbps"
-private fun ColorProfile.label() = when (this) {
-    ColorProfile.REC_709 -> "Rec. 709"
+internal fun Int.khz() = "${this / 1000.0} kHz"
+internal fun Int.kbps() = "${this / 1000} kbps"
+internal fun ColorProfile.label() = when (this) {
+    ColorProfile.REC_709 -> "Rec.709"
     ColorProfile.HLG_10BIT -> "HLG 10-bit"
-    ColorProfile.LOG -> "S-Log3"
+    ColorProfile.LOG -> "S-Log3 10-bit"
 }
 
 private fun CameraMode.shortLabel() = when (this) {
@@ -84,10 +56,6 @@ private fun CameraMode.shortLabel() = when (this) {
     CameraMode.LIGHT_PAINT -> "PAINT"
 }
 
-/**
- * Floating organic capsule Mode Carousel with luminous glowing active pill.
- * Filtered strictly to modes supported by the active lens.
- */
 @Composable
 internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, send: (CameraIntent) -> Unit) {
     Row(
@@ -99,22 +67,16 @@ internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, send: (Ca
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IrisSegmentedTrack {
+        IrisSegmentedTrack(fill = ScrimHud) {
             for (choice in choices) {
                 val active = mode == choice
-                val accent = when (choice) {
-                    CameraMode.VIDEO -> IrisPalette.Coral
-                    CameraMode.TIMELAPSE -> IrisPalette.Violet
-                    CameraMode.LIGHT_PAINT -> IrisPalette.Amber
-                    CameraMode.PHOTO -> IrisPalette.Cyan
-                }
                 IrisSegmentItem(
                     label = choice.shortLabel(),
                     selected = active,
                     description = choice.name,
                     compact = true,
                     minWidthDp = 62,
-                    accent = accent,
+                    accent = AccentPrimary,
                 ) { if (!active) send(CameraIntent.SetMode(choice)) }
             }
         }
@@ -144,6 +106,18 @@ internal fun VideoStatus.profileLabel() = when (settings?.option?.profile) {
     null -> "—"
 }
 
+internal fun RecordingPhase.videoSetupLockReason(): String? = when (this) {
+    RecordingPhase.RECORDING -> "Stop recording to change video settings"
+    RecordingPhase.STOPPING -> "Saving recording · wait to change video settings"
+    RecordingPhase.IDLE -> null
+}
+
+internal fun CameraState.videoSetupLockReason(): String? =
+    video.phase.videoSetupLockReason() ?: when {
+        capture.inFlight || capture.bursting -> "Wait for the current capture to finish"
+        else -> null
+    }
+
 private enum class Picker(val title: String) {
     SIZE("Resolution"), FPS("Frame rate"), BITRATE("Video bitrate"), PROFILE("Color profile")
 }
@@ -152,10 +126,11 @@ private enum class Picker(val title: String) {
 internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (CameraIntent) -> Unit) {
     val settings = status.settings ?: return
     val option = settings.option
-    val idle = status.phase == RecordingPhase.IDLE
+    val lockReason = status.phase.videoSetupLockReason()
+    val idle = lockReason == null
     var picker by remember(caps, settings, idle) { mutableStateOf<Picker?>(null) }
     val options = remember(caps, option.pipeline) { caps.options.filter { it.pipeline == option.pipeline } }
-    val sizes = remember(options) { options.distinctBy { it.size }.sortedByDescending { it.openGate } }
+    val sizes = remember(options) { options.sortedByDescending { it.openGate }.distinctBy { it.size } }
     val combinations = remember(options, option.size) {
         options.filter { it.size == option.size }.map { it.profile to it.fps }.distinct()
     }
@@ -174,10 +149,13 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
             gate + option.size.label(),
             idle && sizes.size > 1,
             highlight = option.openGate,
-            accent = IrisPalette.Cyan,
+            accent = AccentPrimary,
+            disabledReason = lockReason ?: "Only one resolution for this pipeline",
         ) { picker = Picker.SIZE }
-        IrisPillButton(Picker.FPS.title, "${option.fps}P", idle && rates.size > 1) { picker = Picker.FPS }
-        IrisPillButton(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last) {
+        IrisPillButton(Picker.FPS.title, "${option.fps}P", idle && rates.size > 1,
+            disabledReason = lockReason ?: "Only one frame rate for this resolution") { picker = Picker.FPS }
+        IrisPillButton(Picker.BITRATE.title, settings.bitrate.mbps(), idle && option.bitrateRange.first < option.bitrateRange.last,
+            disabledReason = lockReason ?: "Bitrate is fixed for this format") {
             picker = Picker.BITRATE
         }
         val profile = status.profileLabel()
@@ -186,7 +164,8 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
             profile,
             idle && profiles.size > 1,
             highlight = option.profile != ColorProfile.REC_709,
-            accent = IrisPalette.Violet,
+            accent = AccentPrimary,
+            disabledReason = lockReason ?: "Only one color profile for this resolution",
         ) { picker = Picker.PROFILE }
     }
     val page = picker ?: return
@@ -197,16 +176,7 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
         }
         Column(Modifier.selectableGroup()) {
             when (page) {
-                Picker.SIZE -> sizes.forEach {
-                    val name = (if (it.openGate) "OPEN GATE " else "") + it.size.label()
-                    val matching = options.filter { candidate -> candidate.size == it.size }
-                    val note = when {
-                        matching.none { candidate -> candidate.profile == option.profile } -> "Changes profile"
-                        matching.none { candidate -> candidate.profile == option.profile && candidate.fps == option.fps } -> "Changes frame rate"
-                        else -> null
-                    }
-                    Choice(name, it.size == option.size, note) { choose(CameraIntent.SetVideoSize(it.size)) }
-                }
+                Picker.SIZE -> ResolutionChoices(sizes, options, option) { choose(CameraIntent.SetVideoSize(it)) }
                 Picker.FPS -> rates.forEach { rate ->
                     val note = if ((option.profile to rate) !in combinations) "Changes profile" else null
                     Choice("$rate fps", rate == option.fps, note) { choose(CameraIntent.SetFrameRate(rate)) }
@@ -214,10 +184,9 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
                 Picker.BITRATE -> BitratePicker(option, settings.bitrate) {
                     choose(CameraIntent.SetVideoBitrate(it))
                 }
-                Picker.PROFILE -> profiles.forEach { profile ->
-                    val note = if ((profile to option.fps) !in combinations) "Changes frame rate" else null
-                    Choice(profile.label(), profile == option.profile, note) { choose(CameraIntent.SetProfile(profile)) }
-                }
+                Picker.PROFILE -> ProfileChoices(profiles, option.profile, note = {
+                    if ((it to option.fps) !in combinations) "Changes frame rate" else null
+                }) { choose(CameraIntent.SetProfile(it)) }
             }
         }
     }
@@ -225,8 +194,8 @@ internal fun VideoPills(caps: VideoCapabilities, status: VideoStatus, send: (Cam
 
 @Composable
 internal fun PickerDialog(title: String, dismiss: () -> Unit, content: @Composable () -> Unit) {
-    CameraSheet(title, dismiss) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() }
+    IrisModalBottomSheet(title, dismiss) {
+        content()
     }
 }
 
@@ -241,138 +210,125 @@ internal fun Group(title: String, choices: @Composable () -> Unit) {
         Text(
             text = title.uppercase(Locale.ROOT),
             modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Cyan, letterSpacing = 1.2.sp),
+            style = SectionLabel.copy(color = TextSecondary),
         )
         choices()
     }
 }
 
-@Composable
-internal fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Boolean, send: (CameraIntent) -> Unit) {
-    var expanded by remember(caps, audio, idle) { mutableStateOf(false) }
-    val rates = caps.ratesFor(audio.deviceId)
-    val canEdit = caps.sources.size > 1 || caps.inputs.isNotEmpty() || rates.size > 1 || caps.bitrates.size > 1
-    val source = when (audio.source) {
-        MicSource.CAMCORDER -> "CAM"
-        MicSource.MIC -> "MIC"
-        MicSource.UNPROCESSED -> "RAW"
+private fun VideoOption.groupName(): String {
+    val w = maxOf(size.width, size.height)
+    val h = minOf(size.width, size.height)
+    return when {
+        openGate -> "Open Gate"
+        w * 9 == h * 16 -> "16:9 Widescreen"
+        w * 3 == h * 4 -> "4:3 Standard"
+        else -> "Other"
     }
-    IrisPillButton("Audio", "$source ${audio.sampleRate.khz()}", idle && canEdit, icon = IrisIcons.Mic) { expanded = true }
-    if (expanded) PickerDialog("Audio", dismiss = { expanded = false }) {
-        fun choose(intent: CameraIntent.Video) {
-            expanded = false
-            send(intent)
-        }
-        Group("Mic source") {
-            caps.sources.forEach { Choice(it.name, audio.source == it) { choose(CameraIntent.SetMicSource(it)) } }
-        }
-        if (caps.inputs.isNotEmpty()) Group("Preferred input") {
-            Choice("System default", audio.deviceId == null) { choose(CameraIntent.SetAudioDevice(null)) }
-            caps.inputs.forEach { Choice(it.name, it.id == audio.deviceId) { choose(CameraIntent.SetAudioDevice(it.id)) } }
-        }
-        Group("Sample rate") {
-            rates.forEach { Choice(it.khz(), it == audio.sampleRate) { choose(CameraIntent.SetSampleRate(it)) } }
-        }
-        Group("AAC bitrate") {
-            caps.bitrates.forEach { Choice(it.kbps(), it == audio.bitrate) { choose(CameraIntent.SetAudioBitrate(it)) } }
+}
+
+@Composable
+internal fun ResolutionChoices(sizes: List<VideoOption>, options: List<VideoOption>, current: VideoOption, choose: (Dimensions) -> Unit) {
+    val groups = sizes.groupBy { it.groupName() }
+    for (name in listOf("Open Gate", "16:9 Widescreen", "4:3 Standard", "Other")) {
+        val group = groups[name] ?: continue
+        Group(name) {
+            group.sortedByDescending { it.size.width.toLong() * it.size.height }.forEach { item ->
+                val (w, h) = item.size
+                val label = when {
+                    item.openGate && w * 3 == h * 4 -> "Open Gate 4:3"
+                    item.openGate -> "Open Gate"
+                    w == 3840 && h == 2160 -> "4K UHD"
+                    w == 1920 && h == 1080 -> "1080p FHD"
+                    w == 1280 && h == 720 -> "720p HD"
+                    else -> "Custom"
+                }
+                val matching = options.filter { it.size == item.size && it.profile == current.profile }
+                val note = when {
+                    matching.isEmpty() -> "Changes profile"
+                    matching.none { it.fps == current.fps } -> "Changes frame rate"
+                    else -> null
+                }
+                IrisRadioRow(label, current.size == item.size, note, trailing = item.size.label()) { choose(item.size) }
+            }
         }
     }
 }
 
-/**
- * Multi-layered Coral Rose glowing Video Shutter button with pulsing outer wave ring while recording.
- */
+@Composable
+internal fun ProfileChoices(profiles: List<ColorProfile>, current: ColorProfile,
+    note: (ColorProfile) -> String? = { null }, choose: (ColorProfile) -> Unit) {
+    listOf(ColorProfile.REC_709, ColorProfile.HLG_10BIT, ColorProfile.LOG).filter { it in profiles }.forEach { profile ->
+        Choice(profile.label(), profile == current, note(profile)) { choose(profile) }
+    }
+}
+
+internal fun VideoPipelineMode.displayName(tenBit: Boolean) = when (this) {
+    VideoPipelineMode.CLEAN_GPU -> if (tenBit) "Clean 10-bit" else "Clean GPU"
+    VideoPipelineMode.RAW_ISP -> "RAW ISP"
+}
+
+@Composable
+internal fun PipelineChoices(options: List<VideoOption>, current: VideoOption, choose: (VideoPipelineMode) -> Unit) {
+    for (mode in listOf(VideoPipelineMode.CLEAN_GPU, VideoPipelineMode.RAW_ISP)) {
+        val available = options.filter { it.pipeline == mode }
+        if (available.isEmpty()) continue
+        val tenBit = if (current.pipeline == mode) current.main10 else available.any { it.main10 }
+        val note = when {
+            mode == VideoPipelineMode.RAW_ISP -> "Direct sensor RAW demosaic pipeline"
+            tenBit -> "Hardware 10-bit ISP with clean color pipeline"
+            else -> "Hardware ISP with clean color pipeline"
+        }
+        Choice(mode.displayName(tenBit), current.pipeline == mode, note) { choose(mode) }
+    }
+}
+
+internal fun MicSource.label() = when (this) {
+    MicSource.CAMCORDER -> "Camcorder"
+    MicSource.MIC -> "Built-in Mic"
+    MicSource.UNPROCESSED -> "Unprocessed"
+}
+
+@Composable
+internal fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Boolean, send: (CameraIntent) -> Unit,
+    disabledReason: String? = null) {
+    var expanded by remember(caps, idle) { mutableStateOf(false) }
+    val rates = caps.ratesFor(audio.deviceId)
+    val canEdit = caps.sources.isNotEmpty() && rates.isNotEmpty() && caps.bitrates.isNotEmpty()
+    val rate = audio.sampleRate.khz().replace(".0 kHz", "kHz").replace(" kHz", "kHz")
+    IrisPillButton("Pro Audio", rate, idle && canEdit, highlight = expanded, icon = IrisIcons.Mic,
+        disabledReason = if (!idle) disabledReason ?: "Stop recording to change audio"
+        else if (!canEdit) "Audio controls unavailable on this lens" else null) { expanded = true }
+    if (expanded) IrisModalBottomSheet("Pro Audio", { expanded = false }) {
+        Group("Microphone") {
+            SessionChoices(caps.sources, audio.source, false, MicSource::label) { send(CameraIntent.SetMicSource(it)) }
+        }
+        if (caps.inputs.isNotEmpty()) Group("Preferred input") {
+            InputChoices(caps, audio.deviceId) { send(CameraIntent.SetAudioDevice(it?.id)) }
+        }
+        if (rates.isNotEmpty()) Group("Sample rate") {
+            SessionChoices(rates.sortedDescending(), audio.sampleRate, false, Int::khz) { send(CameraIntent.SetSampleRate(it)) }
+        }
+        if (caps.bitrates.isNotEmpty()) Group("Audio bitrate") {
+            SessionChoices(caps.bitrates.sorted(), audio.bitrate, false, Int::kbps) { send(CameraIntent.SetAudioBitrate(it)) }
+        }
+    }
+}
+
 @Composable
 internal fun VideoShutter(status: VideoStatus, ready: Boolean, send: (CameraIntent) -> Unit) {
-    val haptics = rememberTactileHaptics()
-    val hapticsOn = DialFeedback.current
     val recording = status.phase == RecordingPhase.RECORDING
     val idle = status.phase == RecordingPhase.IDLE
     val settings = status.settings
     val admitted = settings != null && (settings.option.profile != ColorProfile.LOG || status.logAccepted == true)
     val enabled = recording || (idle && ready && admitted)
-    val interaction = remember { MutableInteractionSource() }
-    val innerSize by animateDpAsState(
-        if (idle) 50.dp else 26.dp,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "vSize",
-    )
-    val innerRadius by animateDpAsState(
-        if (idle) 25.dp else 8.dp,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "vRad",
-    )
-    val innerColor by animateColorAsState(if (enabled) IrisPalette.Coral else IrisPalette.Raised, label = "vCol")
-
-    val infinite = rememberInfiniteTransition(label = "recPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "pulseVal",
-    )
-
-    Box(
-        modifier = Modifier
-            .size(80.dp)
-            .pressScale(interaction)
-            .semantics {
-                contentDescription = when (status.phase) {
-                    RecordingPhase.RECORDING -> "Stop recording"
-                    RecordingPhase.STOPPING -> "Saving recording"
-                    RecordingPhase.IDLE -> "Start recording"
-                }
-            }
-            .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
-                haptics.bump(hapticsOn)
-                send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(80.dp)) {
-            val outerR = size.minDimension / 2f - 4.dp.toPx()
-            val glowAlpha = if (recording) 0.55f * (pulse / 1.15f) else if (enabled) 0.35f else 0f
-            if (glowAlpha > 0f) {
-                drawIntoCanvas { canvas ->
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = IrisPalette.Coral.copy(alpha = glowAlpha).toArgb()
-                        style = Paint.Style.STROKE
-                        strokeWidth = 5.dp.toPx()
-                        maskFilter = BlurMaskFilter(10.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
-                    }
-                    canvas.nativeCanvas.drawCircle(
-                        center.x,
-                        center.y,
-                        if (recording) outerR * (0.94f + (pulse - 0.85f) * 0.25f) else outerR,
-                        paint,
-                    )
-                }
-            }
-            // Embossed outer ring
-            drawCircle(
-                color = if (enabled) IrisPalette.Coral.copy(alpha = if (recording) 0.95f else 0.72f) else IrisPalette.BorderStrong,
-                radius = outerR,
-                style = Stroke(width = 2.6.dp.toPx()),
-            )
-            // Subtle inner dark ring
-            drawCircle(
-                color = IrisPalette.Recessed.copy(alpha = 0.7f),
-                radius = outerR - 5.dp.toPx(),
-            )
-        }
-        Box(
-            Modifier
-                .size(innerSize)
-                .luminousGlow(IrisPalette.Coral, enabled = enabled, radius = 10.dp, cornerRadius = innerRadius, alpha = if (recording) 0.7f else 0.45f)
-                .background(
-                    brush = if (enabled) {
-                        Brush.radialGradient(listOf(Color(0xFFFF6E9B), innerColor))
-                    } else {
-                        Brush.verticalGradient(listOf(IrisPalette.Raised, IrisPalette.Recessed))
-                    },
-                    shape = RoundedCornerShape(innerRadius),
-                ),
-        )
+    val description = when (status.phase) {
+        RecordingPhase.RECORDING -> "Stop recording"
+        RecordingPhase.STOPPING -> "Saving recording"
+        RecordingPhase.IDLE -> "Start recording"
+    }
+    CaptureButton(description, enabled, !idle, video = true) {
+        send(if (recording) CameraIntent.StopRecording else CameraIntent.StartRecording)
     }
 }
 
@@ -384,10 +340,9 @@ internal fun RecordingClock(status: VideoStatus) {
     else String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
     Row(
         modifier = Modifier
-            .embossedSurface(
-                fill = IrisPalette.GlassFill,
-                borderColor = if (recording) IrisPalette.Coral.copy(alpha = 0.7f) else IrisPalette.Border,
-                glowAccent = if (recording) IrisPalette.Coral else null,
+            .irisSurface(
+                fill = ScrimHud,
+                borderColor = if (recording) AccentRecord.copy(alpha = 0.7f) else BorderSubtle,
                 cornerRadius = 50.dp,
             )
             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -398,14 +353,13 @@ internal fun RecordingClock(status: VideoStatus) {
             Box(
                 Modifier
                     .size(7.dp)
-                    .luminousGlow(IrisPalette.Coral, enabled = true, radius = 4.dp, alpha = 0.85f, isCircle = true)
-                    .background(IrisPalette.Coral, CircleShape),
+                    .background(AccentRecord, CircleShape),
             )
         }
         Text(
             text = if (status.phase == RecordingPhase.STOPPING) "SAVING" else clock,
-            style = MaterialTheme.typography.labelLarge.copy(
-                color = if (recording) IrisPalette.Coral else IrisPalette.Ink,
+            style = TelemetryMono.copy(
+                color = if (recording) AccentRecord else TextPrimary,
                 textAlign = TextAlign.Center,
             ),
         )

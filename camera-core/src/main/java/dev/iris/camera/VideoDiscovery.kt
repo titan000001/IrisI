@@ -52,11 +52,7 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
         val rates = if (CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE in request)
             c[Keys.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty().map { it.lower..it.upper }.toSet()
         else emptySet()
-        val raw = if (c[Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT] in setOf(
-                Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB, Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG,
-                Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG, Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR) &&
-            CaptureResult.COLOR_CORRECTION_GAINS in results && CaptureResult.COLOR_CORRECTION_TRANSFORM in results &&
-            c[Keys.SENSOR_INFO_WHITE_LEVEL] != null && c[Keys.SENSOR_BLACK_LEVEL_PATTERN] != null) {
+        val raw = if (RawSensorGeometry.canDecode(c)) {
             map.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty().associate { size ->
                 Dimensions(size.width, size.height) to map.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, size)
             }

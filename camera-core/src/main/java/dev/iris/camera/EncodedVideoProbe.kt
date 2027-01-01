@@ -16,6 +16,9 @@ internal data class EncoderChoice(
     val main10: Boolean = true,
 )
 
+internal const val ENCODER_PRIORITY_REALTIME = 0
+internal const val ENCODER_LATENCY_FRAMES = 2
+
 internal object EncodedVideoProbe {
     private data class Encoder(val info: MediaCodecInfo, val mime: String, val caps: CodecCapabilities)
 
@@ -76,6 +79,13 @@ internal object EncodedVideoProbe {
             }
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_PROFILE, profileFor(option.main10))
+            if (Build.VERSION.SDK_INT >= 30) {
+                // Recording is realtime work. Ask the encoder for realtime priority and
+                // a short frame queue so backpressure reaches the renderer early in a
+                // take instead of accumulating under sustained 4K load.
+                setInteger(MediaFormat.KEY_PRIORITY, ENCODER_PRIORITY_REALTIME)
+                setInteger(MediaFormat.KEY_LATENCY, ENCODER_LATENCY_FRAMES)
+            }
             val cbr = EncoderCapabilities.BITRATE_MODE_CBR
             if (encoder.caps.encoderCapabilities?.isBitrateModeSupported(cbr) == true) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, cbr)

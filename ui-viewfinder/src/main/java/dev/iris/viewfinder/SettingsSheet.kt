@@ -1,19 +1,19 @@
 package dev.iris.viewfinder
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,20 +24,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.iris.camera.AppSettings
 import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraMode
 import dev.iris.camera.CameraState
 import dev.iris.camera.CaptureMode
-import dev.iris.camera.ColorProfile
 import dev.iris.camera.FrameGuide
+import dev.iris.camera.MicSource
 import dev.iris.camera.VolumeKeyMode
 import java.util.Locale
 
@@ -49,19 +47,19 @@ private fun SectionCard(index: String, title: String, content: @Composable Colum
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(index, style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Cyan, letterSpacing = 1.2.sp))
+            Text(index, style = SectionLabel.copy(color = AccentPrimary))
             Text(
                 title.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted, letterSpacing = 1.2.sp),
+                style = SectionLabel.copy(color = TextSecondary),
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .embossedSurface(
-                    fill = IrisPalette.Raised,
-                    borderColor = IrisPalette.Border,
-                    cornerRadius = 20.dp,
+                .irisSurface(
+                    fill = Surface1,
+                    borderColor = BorderSubtle,
+                    cornerRadius = RadiusControl,
                 )
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             content = content,
@@ -70,7 +68,7 @@ private fun SectionCard(index: String, title: String, content: @Composable Colum
 }
 
 @Composable
-private fun SettingRow(label: String, action: Modifier, value: @Composable () -> Unit) {
+private fun SettingRow(label: String, action: Modifier, boundValue: Boolean = false, value: @Composable () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }.then(action)
             .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
@@ -80,9 +78,10 @@ private fun SettingRow(label: String, action: Modifier, value: @Composable () ->
         Text(
             text = label,
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium.copy(color = IrisPalette.Ink),
+            style = BodyRow.copy(color = TextPrimary),
         )
-        value()
+        if (boundValue) Box(Modifier.weight(0.86f), contentAlignment = Alignment.CenterEnd) { value() }
+        else value()
     }
 }
 
@@ -94,7 +93,7 @@ private fun Toggle(label: String, value: Boolean, set: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun <T> Select(
+internal fun <T> Select(
     label: String,
     value: T,
     options: List<T>,
@@ -102,200 +101,213 @@ private fun <T> Select(
     set: (T) -> Unit,
 ) {
     if (options.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
-    SettingRow(label, Modifier.clickable(role = Role.Button) { open = true }) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = format(value).uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelMedium.copy(color = IrisPalette.Cyan),
-            )
-            Icon(IrisIcons.ChevronRight, contentDescription = null, tint = IrisPalette.InkMuted, modifier = Modifier.size(16.dp))
-        }
-    }
-    if (open) PickerDialog(label, { open = false }) {
-        options.forEach { item -> Choice(format(item), value == item) { open = false; set(item) } }
+    ValuePicker(label, format(value)) { close ->
+        SessionChoices(options, value, false, format) { close(); set(it) }
     }
 }
 
 @Composable
-private fun RowDivider() = Hairline(color = IrisPalette.Border.copy(alpha = 0.5f))
+internal fun ValuePicker(label: String, value: String, content: @Composable (() -> Unit) -> Unit) {
+    PickerRow(label, value) { dismiss -> PickerDialog(label, dismiss) { content(dismiss) } }
+}
+
+@Composable
+private fun PickerRow(label: String, value: String, dialog: @Composable (() -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    SettingRow(label, Modifier.clickable(role = Role.Button) { open = true }, boundValue = true) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = value,
+                modifier = Modifier.weight(1f, fill = false),
+                style = TelemetryMono.copy(color = TextPrimary),
+            )
+            Icon(IrisIcons.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+        }
+    }
+    if (open) dialog { open = false }
+}
+
+@Composable
+internal fun RowDivider() = Hairline(color = BorderSubtle.copy(alpha = 0.5f))
 
 @Composable
 internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dismiss: () -> Unit) {
     val s = state.preferences
     fun save(next: AppSettings) = send(CameraIntent.SaveSettings(next))
-    CameraSheet("Settings", dismiss, fullScreen = true) {
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Text(
-                "IRISI  ·  TACTILE LUMINOUS  ·  M3",
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted, letterSpacing = 1.4.sp),
-            )
-            listOfNotNull(state.settingsError, state.lookError).forEach { msg ->
-                Text(
-                    msg,
-                    Modifier.fillMaxWidth().padding(top = 8.dp)
-                        .embossedSurface(fill = IrisPalette.CoralSoft, borderColor = IrisPalette.Coral, cornerRadius = 16.dp)
-                        .padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.Coral),
-                )
-            }
-            val lens = state.activeLens ?: return@Column
-            val caps = lens.video
-            val video = caps.options
-            val defaults = remember(s, caps) { s.videoFor(caps) }
-            val stills = CaptureMode.entries.filter {
-                if (state.mode == CameraMode.PHOTO) it in state.capture.availableModes
-                else if (it == CaptureMode.CLEAN_JPEG) lens.jpegSupported else lens.rawSensorSupported
-            }
-            val defaultStill = s.stillFor(stills)
-            if ((defaultStill != null && defaultStill != s.still) || defaults?.let {
-                    it.option.pipeline != s.pipeline || it.option.profile != s.profile || it.bitrate != s.bitrate ||
-                        it.audio.source != s.mic || it.audio.sampleRate != s.rate || it.audio.bitrate != s.audioBitrate
-                } == true) {
-                Text("Showing the closest supported defaults for this lens. Your saved preferences are retained.",
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.InkMuted))
-            }
-
-            SectionCard("01", "Capture & storage") {
-                if (defaults != null) {
-                    Select("Default capture mode", s.mode, listOf(CameraMode.PHOTO, CameraMode.VIDEO)) {
-                        save(s.copy(mode = it))
-                    }
-                    RowDivider()
+    IrisUtilityPage("Settings", dismiss) {
+        val lens = state.activeLens ?: return@IrisUtilityPage
+        val caps = lens.video
+        val video = caps.options
+        val defaults = remember(s, caps, state.gpuAvailable) { if (state.gpuAvailable) s.videoFor(caps) else null }
+        val stills = supportedCaptureModes(lens, state.capture.takeIf { state.mode == CameraMode.PHOTO })
+        val startupModes = listOf(CameraMode.PHOTO, CameraMode.VIDEO).filter {
+            if (it == CameraMode.PHOTO) stills.isNotEmpty() else defaults != null
+        }
+        val defaultStill = s.stillFor(stills)
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f).navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        ) {
+            item("section0") {
+                listOfNotNull(state.settingsError, state.lookError).forEach { msg ->
+                    Text(
+                        msg,
+                        Modifier.fillMaxWidth().padding(top = 8.dp)
+                            .irisSurface(fill = AccentRecordContainer, borderColor = AccentRecord, cornerRadius = RadiusControl)
+                            .padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(color = AccentRecord),
+                    )
                 }
-                if (defaultStill != null) {
-                    Select("Default still format", defaultStill, stills, { when (it) {
-                    CaptureMode.RAW_DNG -> "DNG"
-                    CaptureMode.CLEAN_JPEG -> "JPEG"
-                    CaptureMode.RAW_BURST -> "BURST"
-                    } }) { save(s.copy(still = it)) }
-                    RowDivider()
-                }
-                Select("Self-timer", s.selfTimerSec, listOf(0, 2, 5, 10), { if (it == 0) "Off" else "${it}s" }) {
-                    save(s.copy(selfTimerSec = it))
-                }
-                if (CaptureMode.CLEAN_JPEG in stills || lens.lightPaintSizes.isNotEmpty()) {
-                    RowDivider()
-                    Select("JPEG quality", s.jpegQuality, listOf(90, 95, 98, 100), { "$it%" }) {
-                        save(s.copy(jpegQuality = it))
-                    }
-                }
-                if (defaults != null) {
-                    val option = defaults.option
-                    val choices = video.filter { it.pipeline == option.pipeline }
-                    RowDivider()
-                    Select("Default video pipeline", option.pipeline, video.map { it.pipeline }.distinct(), {
-                        it.label(video.any { candidate -> candidate.pipeline == it && candidate.main10 })
-                    }) { save(s.copy(pipeline = it)) }
-                    RowDivider()
-                    Select("Default profile", option.profile, choices.map { it.profile }.distinct(), { when (it) {
-                        ColorProfile.REC_709 -> "Rec.709"
-                        ColorProfile.LOG -> "S-Log3 10-bit"
-                        ColorProfile.HLG_10BIT -> "HLG 10-bit"
-                    } }) { save(s.copy(profile = it)) }
-                    RowDivider()
-                    val rates = (option.bitratePresets + defaults.bitrate).distinct().sorted()
-                    Select("Default video bitrate", defaults.bitrate, rates, { it.mbps() }) { save(s.copy(bitrate = it)) }
+                if ((defaultStill != null && defaultStill != s.still) || defaults?.let {
+                        it.option.pipeline != s.pipeline || it.option.profile != s.profile || it.bitrate != s.bitrate ||
+                            it.audio.source != s.mic || it.audio.sampleRate != s.rate || it.audio.bitrate != s.audioBitrate
+                    } == true) {
+                    Text("This lens uses the closest available settings. Your defaults are saved.",
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary))
                 }
             }
-
-            SectionCard("02", "Controls & feedback") {
-                Toggle("Haptic dial feedback", s.haptics) { save(s.copy(haptics = it)) }
-                RowDivider()
-                Select("Volume buttons", s.effectiveVolumeKeyMode, VolumeKeyMode.entries, { it.label }) {
-                    save(s.copy(volumeKeyMode = it, volumeShutter = it == VolumeKeyMode.SHUTTER))
-                }
-                RowDivider()
-                Toggle("Keep screen on in viewfinder", s.keepAwake) { save(s.copy(keepAwake = it)) }
-            }
-
-            SectionCard("03", "Optics & overlays") {
-                if (state.map.lenses.size > 1) {
-                    Toggle("Show all physical camera IDs", s.allLenses) { save(s.copy(allLenses = it)) }
-                    RowDivider()
-                }
-                Select("Default zebra threshold", s.zebra, (70..100).toList(), { "$it% IRE" }) { save(s.copy(zebra = it)) }
-                RowDivider()
-                Select("Default frame guide", s.guide, FrameGuide.entries, { when (it) {
-                    FrameGuide.NONE -> "Off"
-                    FrameGuide.GRID_3X3 -> "Grid 3×3"
-                    FrameGuide.GRID_GOLDEN -> "Golden ratio"
-                    FrameGuide.CROSSHAIR -> "Crosshair"
-                    FrameGuide.RATIO_2_39 -> "2.39∶1"
-                    else -> it.name.removePrefix("RATIO_").replace('_', '∶')
-                } }) { save(s.copy(guide = it)) }
-                RowDivider()
-                Toggle("Start with expanded telemetry HUD", s.expanded) { save(s.copy(expanded = it)) }
-            }
-
-            if (state.gpuAvailable) {
-                SectionCard("04", "LUT library") {
-                    Toggle("Bake into JPEG and Rec.709 by default", s.bake) { save(s.copy(bake = it)) }
-                    state.luts.forEach { lut ->
+            item("section1") {
+                SectionCard("01", "Capture & storage") {
+                    Text("Viewfinder changes last for one session. Timer and lens display choices carry over.",
+                        Modifier.padding(4.dp), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    if (startupModes.isNotEmpty()) {
+                        Select("Default capture mode", s.mode.takeIf { it in startupModes } ?: startupModes.first(), startupModes) {
+                            save(s.copy(mode = it))
+                        }
                         RowDivider()
-                        SettingRow(lut.name, Modifier.clickable {
-                            send(CameraIntent.SelectLut(lut.takeUnless { it == state.activeLut }))
-                        }) {
-                            if (state.activeLut == lut) {
-                                Text("ACTIVE", style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Violet))
+                    }
+                    if (defaultStill != null) {
+                        Select("Default still format", defaultStill, stills, CaptureMode::label) { save(s.copy(still = it)) }
+                        RowDivider()
+                    }
+                    if (stills.isNotEmpty()) {
+                        ValuePicker("Default self-timer", timerLabel(s.selfTimerSec)) { close ->
+                            TimerOptions(s.selfTimerSec, false) { close(); save(s.copy(selfTimerSec = it)) }
+                        }
+                    }
+                    if (CaptureMode.CLEAN_JPEG in stills || lens.lightPaintSizes.isNotEmpty()) {
+                        RowDivider()
+                        PickerRow("JPEG quality", "${s.jpegQuality}%") { close ->
+                            NumericDialSheet("JPEG quality", 85..100, s.jpegQuality, "%", close) {
+                                save(s.copy(jpegQuality = it))
                             }
-                            if (lut.id.startsWith("asset:")) {
-                                Text("BUILT-IN", style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted))
-                            } else {
-                                var confirm by remember(lut) { mutableStateOf(false) }
-                                SheetAction("Remove", color = IrisPalette.Coral, icon = IrisIcons.Delete) { confirm = true }
-                                if (confirm) CameraSheet("Remove ${lut.name}?", { confirm = false }) {
-                                    IrisActionButton("Remove imported copy", IrisIcons.Delete, destructive = true) {
-                                        confirm = false
-                                        send(CameraIntent.RemoveLut(lut))
+                        }
+                    }
+                    if (defaults != null) {
+                        val option = defaults.option
+                        val choices = video.filter { it.pipeline == option.pipeline }
+                        RowDivider()
+                        ValuePicker("Default video pipeline", option.pipeline.displayName(option.main10)) { close ->
+                            PipelineChoices(video, option) { close(); save(s.copy(pipeline = it)) }
+                        }
+                        RowDivider()
+                        ValuePicker("Default color profile", option.profile.label()) { close ->
+                            ProfileChoices(choices.map { it.profile }, option.profile) { close(); save(s.copy(profile = it)) }
+                        }
+                        RowDivider()
+                        ValuePicker("Default video bitrate", defaults.bitrate.mbps()) { close ->
+                            BitratePicker(option, defaults.bitrate) { close(); save(s.copy(bitrate = it)) }
+                        }
+                    }
+                }
+            }
+            item("section2") {
+                SectionCard("02", "Controls & feedback") {
+                    Toggle("Haptic dial feedback", s.haptics) { save(s.copy(haptics = it)) }
+                    RowDivider()
+                    Select("Volume buttons", s.effectiveVolumeKeyMode, VolumeKeyMode.entries, { it.label }) {
+                        save(s.copy(volumeKeyMode = it, volumeShutter = it == VolumeKeyMode.SHUTTER))
+                    }
+                    RowDivider()
+                    Toggle("Keep screen on in viewfinder", s.keepAwake) { save(s.copy(keepAwake = it)) }
+                }
+            }
+            item("section3") {
+                SectionCard("03", "Optics & overlays") {
+                    if (state.map.lenses.size > 1) {
+                        Toggle("Show all physical camera IDs", s.allLenses) { save(s.copy(allLenses = it)) }
+                        RowDivider()
+                    }
+                    if (lens.rawPreviewSize != null && state.gpuAvailable) {
+                        Toggle("Prefer RAW photo preview", s.preferRawPreview) { save(s.copy(preferRawPreview = it)) }
+                        RowDivider()
+                    }
+                    if (state.gpuAvailable) {
+                        PickerRow("Default zebra threshold", "${s.zebra} IRE") { close ->
+                            NumericDialSheet("Default zebra threshold", 70..100, s.zebra, " IRE", close) {
+                                save(s.copy(zebra = it))
+                            }
+                        }
+                        RowDivider()
+                    }
+                    Select("Default frame guide", s.guide, FrameGuide.entries, FrameGuide::label) { save(s.copy(guide = it)) }
+                    RowDivider()
+                    Toggle("Start with expanded telemetry HUD", s.expanded) { save(s.copy(expanded = it)) }
+                }
+            }
+            item("section4") {
+                if (state.gpuAvailable) {
+                    SectionCard("04", "LUT library") {
+                        Toggle("Bake into JPEG and Rec.709 by default", s.bake) { save(s.copy(bake = it)) }
+                        state.luts.forEach { lut ->
+                            RowDivider()
+                            SettingRow(lut.name, Modifier.clickable {
+                                send(CameraIntent.SelectLut(lut.takeUnless { it == state.activeLut }))
+                            }) {
+                                if (state.activeLut == lut) {
+                                    Text("ACTIVE", style = MaterialTheme.typography.labelSmall.copy(color = AccentPrimary))
+                                }
+                                if (lut.id.startsWith("asset:")) {
+                                    Text("BUILT-IN", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary))
+                                } else {
+                                    var confirm by remember(lut) { mutableStateOf(false) }
+                                    SheetAction("Remove", color = AccentRecord, icon = IrisIcons.Delete) { confirm = true }
+                                    if (confirm) IrisModalBottomSheet("Remove ${lut.name}?", { confirm = false }) {
+                                        IrisActionButton("Remove imported copy", IrisIcons.Delete, destructive = true) {
+                                            confirm = false
+                                            send(CameraIntent.RemoveLut(lut))
+                                        }
                                     }
                                 }
                             }
                         }
+                        LutImportActions({ send(CameraIntent.PickLut) }, { send(CameraIntent.PickLuts) })
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        IrisActionButton("+ .cube", primary = false) { send(CameraIntent.PickLut) }
-                        IrisActionButton("Batch import", primary = true, description = "Import batch (.cube)") {
-                            send(CameraIntent.PickLuts)
+                }
+            }
+            item("section5") {
+                if (defaults != null) {
+                    val audio = caps.audio
+                    SectionCard("05", "Pro audio") {
+                        Select("Microphone", defaults.audio.source, audio.sources, MicSource::label) { save(s.copy(mic = it)) }
+                        RowDivider()
+                        PreferredInputSettings(audio, s, defaults.audio.sampleRate, ::save)
+                        RowDivider()
+                        Select("Audio bitrate", defaults.audio.bitrate, audio.bitrates.sorted(), Int::kbps) { save(s.copy(audioBitrate = it)) }
+                    }
+                }
+            }
+            item("section6") {
+                SectionCard("06", "Hardware diagnostics") {
+                    state.map.lenses.forEachIndexed { idx, item ->
+                        if (idx > 0) RowDivider()
+                        val id = item.physicalId ?: item.key
+                        val raw = if (item.rawSensorSupported) "RAW" else "NO RAW"
+                        val depth = when {
+                            item.video.options.isEmpty() -> "NO VIDEO"
+                            item.video.options.any { it.main10 } -> "10-BIT"
+                            else -> "8-BIT"
                         }
+                        val live = if (lens.key == item.key) " · ACTIVE" else ""
+                        Text(
+                            "${item.facing} · ID $id · $raw · $depth$live",
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                            style = TelemetryMono.copy(
+                                color = if (lens.key == item.key) AccentPrimary else TextSecondary,
+                            ),
+                        )
                     }
-                }
-            }
-
-            if (defaults != null) {
-                val audio = caps.audio
-                SectionCard("05", "Pro audio") {
-                    Select("Microphone", defaults.audio.source, audio.sources) { save(s.copy(mic = it)) }
-                    RowDivider()
-                    Select("Sample rate", defaults.audio.sampleRate, audio.sampleRates, { "${it / 1000.0} kHz" }) { save(s.copy(rate = it)) }
-                    RowDivider()
-                    Select("Audio bitrate", defaults.audio.bitrate, audio.bitrates, { "${it / 1000} kbps" }) { save(s.copy(audioBitrate = it)) }
-                }
-            }
-
-            SectionCard("06", "Hardware diagnostics") {
-                state.map.lenses.forEachIndexed { idx, item ->
-                    if (idx > 0) RowDivider()
-                    val id = item.physicalId ?: item.key
-                    val raw = if (item.rawSensorSupported) "RAW" else "NO RAW"
-                    val depth = when {
-                        item.video.options.isEmpty() -> "NO VIDEO"
-                        item.video.options.any { it.main10 } -> "10-BIT"
-                        else -> "8-BIT"
-                    }
-                    val live = if (lens.key == item.key) " · ACTIVE" else ""
-                    Text(
-                        "${item.facing} · ID $id · $raw · $depth$live",
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = if (lens.key == item.key) Bench.Brass else Bench.InkMuted,
-                        ),
-                    )
                 }
             }
         }

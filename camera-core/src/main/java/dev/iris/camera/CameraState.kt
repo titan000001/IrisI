@@ -48,6 +48,9 @@ sealed interface CameraIntent {
     data object ResetLightPaint : Creative
 
     sealed interface Video : CameraIntent
+    /** Centered video crop on the selected optical lens. Never reconfigures the encoder. */
+    data class SetVideoZoom(val factor: Float) : Video
+    data class SetLensSelectionLocked(val locked: Boolean) : Video
     data class SetPipeline(val pipeline: VideoPipelineMode) : Video
     sealed interface Look : CameraIntent
     data class SelectLut(val lut: LutAsset?) : Look
@@ -102,7 +105,8 @@ data class WhiteBalance(val kelvin: Int, val tint: Int = 0) {
 }
 
 /** Normalized coordinates in the aspect-fit view, with clockwise display rotation in degrees. */
-data class MeteringPoint(val x: Float, val y: Float, val viewSize: Dimensions, val displayRotation: Int)
+data class MeteringPoint(val x: Float, val y: Float, val viewSize: Dimensions, val displayRotation: Int,
+                         val videoZoom: Float = 1f)
 
 /** A null ISO, time, focus distance or white balance requests Auto for that control.
  * When only one exposure parameter is manual the other is seeded from a measured frame. */
@@ -142,6 +146,8 @@ data class PreviewSpec(val size: Dimensions, val sensorOrientation: Int?, val fa
     val framing get() = outputSize ?: size
 }
 
+enum class PhotoPreviewSource { SENSOR_RAW, DEVICE }
+
 data class CameraTelemetry(
     val openedId: String,
     val activePhysicalId: String?,
@@ -150,6 +156,7 @@ data class CameraTelemetry(
     val activeArray: Dimensions?,
     val outputPhysicalId: String? = null,
     val capture: CaptureTelemetry = CaptureTelemetry(),
+    val photoPreview: PhotoPreviewSource? = null,
 )
 
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
@@ -227,6 +234,15 @@ data class AudioCapabilities(
     val bitrates: List<Int> = emptyList(),
 ) {
     fun ratesFor(deviceId: Int?) = inputs.find { it.id == deviceId }?.sampleRates ?: sampleRates
+
+    /** Port IDs can change between connections. Never guess between similarly named inputs. */
+    fun preferredInput(saved: String?): AudioInput? {
+        if (saved.isNullOrBlank()) return null
+        val eligible = inputs.filter { it.sampleRates.isNotEmpty() }
+        return eligible.singleOrNull { it.name == saved } ?: eligible.singleOrNull {
+            it.name.substringBeforeLast(" #") == saved.substringBeforeLast(" #")
+        }
+    }
 }
 
 data class VideoCapabilities(
@@ -276,6 +292,9 @@ data class VideoStatus(
     val switchingTo: String? = null,
     val lastSavedPath: String? = null,
     val error: String? = null,
+    val zoomTarget: Float = 1f,
+    /** Prevent accidental lens-strip switches. Digital zoom and manual controls stay live. */
+    val lensSelectionLocked: Boolean = false,
 )
 
 enum class CaptureMode { RAW_DNG, CLEAN_JPEG, RAW_BURST }

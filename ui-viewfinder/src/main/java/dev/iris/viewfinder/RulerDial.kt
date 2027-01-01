@@ -1,9 +1,6 @@
 package dev.iris.viewfinder
 
-import android.graphics.BlurMaskFilter
-import android.graphics.Paint
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -25,9 +22,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -45,8 +39,7 @@ import kotlin.math.roundToInt
 internal val DialFeedback = androidx.compose.runtime.compositionLocalOf { true }
 
 /**
- * Tactile linear vernier ruler dial with rounded embossed track, luminous glowing needle,
- * and VibrationEffect tick/boundary haptics.
+ * Linear ruler with haptic feedback at ticks and boundaries.
  */
 @Composable
 internal fun RulerDial(
@@ -55,7 +48,7 @@ internal fun RulerDial(
     index: Int,
     description: String,
     majorEvery: Int,
-    accent: Color = IrisPalette.Cyan,
+    accent: Color = AccentPrimary,
     onSelect: (Int) -> Unit,
 ) {
     val haptics = rememberTactileHaptics()
@@ -71,9 +64,9 @@ internal fun RulerDial(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .embossedSurface(
-                fill = IrisPalette.Recessed,
-                borderColor = IrisPalette.Border,
+            .irisSurface(
+                fill = Surface3,
+                borderColor = BorderSubtle,
                 cornerRadius = 18.dp,
             )
             .clip(RoundedCornerShape(18.dp)),
@@ -88,8 +81,10 @@ internal fun RulerDial(
                     stateDescription = description
                     progressBarRangeInfo = ProgressBarRangeInfo(index.toFloat(), 0f..last.toFloat(), (last - 1).coerceAtLeast(0))
                     setProgress { value ->
-                        select(value.roundToInt().coerceIn(0, last))
-                        true
+                        if (!value.isFinite()) false else {
+                            select(value.roundToInt().coerceIn(0, last))
+                            true
+                        }
                     }
                 }
                 .pointerInput(name, labels, pitch) {
@@ -143,7 +138,7 @@ internal fun RulerDial(
             val span = (center.x / spacing).toInt() + 1
             val visible = position.roundToInt()
             val baseline = 25.dp.toPx()
-            val style = Mono.copy(color = IrisPalette.InkSecondary.copy(alpha = 0.7f), fontSize = 9.5.sp, lineHeight = 12.sp)
+            val style = Mono.copy(color = TextSecondary.copy(alpha = 0.7f), fontSize = 9.5.sp, lineHeight = 12.sp)
             var rightEdge = Float.NEGATIVE_INFINITY
             for (tick in maxOf(0, visible - span)..minOf(last, visible + span)) {
                 val x = center.x + (tick - position) * spacing
@@ -151,7 +146,7 @@ internal fun RulerDial(
                 val major = endpoint || tick % majorEvery == 0
                 val top = if (major) 9.dp else 16.dp
                 drawLine(
-                    color = if (major) IrisPalette.Ink else IrisPalette.Muted.copy(alpha = 0.6f),
+                    color = if (major) TextPrimary else TextDisabled.copy(alpha = 0.6f),
                     start = Offset(x, top.toPx()),
                     end = Offset(x, baseline),
                     strokeWidth = (if (major) 1.6.dp else 1.dp).toPx(),
@@ -167,18 +162,9 @@ internal fun RulerDial(
             }
             // Side edge vignette fade
             val fade = 34.dp.toPx()
-            drawRect(Brush.horizontalGradient(listOf(IrisPalette.Recessed, Color.Transparent), 0f, fade))
-            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, IrisPalette.Recessed), size.width - fade, size.width))
-            // Luminous glowing center index needle
-            drawIntoCanvas { canvas ->
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent.copy(alpha = 0.7f).toArgb()
-                    strokeWidth = 4.dp.toPx()
-                    strokeCap = Paint.Cap.ROUND
-                    maskFilter = BlurMaskFilter(7.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
-                }
-                canvas.nativeCanvas.drawLine(center.x, 5.dp.toPx(), center.x, baseline + 3.dp.toPx(), paint)
-            }
+            drawRect(Brush.horizontalGradient(listOf(Surface3, Color.Transparent), 0f, fade))
+            drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Surface3), size.width - fade, size.width))
+
             drawLine(
                 color = accent,
                 start = Offset(center.x, 5.dp.toPx()),

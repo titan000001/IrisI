@@ -61,6 +61,12 @@ internal class SessionEngine<S : Any>(
     @Synchronized fun preferences(value: AppSettings, initial: Boolean = false) {
         val old = defaults
         defaults = value
+        captures.preferRawPreview = value.preferRawPreview
+        if (!initial && old.preferRawPreview != value.preferRawPreview) {
+            wanted.update {
+                if (it.mode == CameraMode.PHOTO) it.copy(revision = it.revision + 1, attempt = 0, preset = null) else it
+            }
+        }
         if (initial) wanted.update { it.copy(mode = value.mode) }
         if (initial || old.still != value.still) {
             captures.preferredCapture = captures.preferredCapture.copy(mode = value.still)
@@ -71,7 +77,7 @@ internal class SessionEngine<S : Any>(
         if (!initial && value.bake != old.bake) look(CameraIntent.SetLutBakeIn(value.bake))
         if (!initial && (value.pipeline != old.pipeline || value.profile != old.profile ||
                 value.bitrate != old.bitrate || value.mic != old.mic || value.rate != old.rate ||
-                value.audioBitrate != old.audioBitrate)) {
+                value.audioBitrate != old.audioBitrate || value.preferredAudioInput != old.preferredAudioInput)) {
             val caps = current.value.activeLens?.video
             wanted.update { it.copy(settings = if (it.mode == CameraMode.VIDEO && caps != null)
                 value.videoFor(caps) else null, preset = null, attempt = 0) }
@@ -272,6 +278,18 @@ internal class SessionEngine<S : Any>(
             videoSession?.stop()
             return
         }
+        if (intent is CameraIntent.SetVideoZoom || intent is CameraIntent.SetLensSelectionLocked) {
+            if (state.mode != CameraMode.VIDEO || !isLive(target) || state.message != null ||
+                state.video.switchingTo != null || state.video.phase == RecordingPhase.STOPPING) return
+            if (intent is CameraIntent.SetLensSelectionLocked) {
+                current.update { it.copy(video = it.video.copy(lensSelectionLocked = intent.locked)) }
+                return
+            }
+            if (intent !is CameraIntent.SetVideoZoom || !intent.factor.isFinite()) return
+            val limit = state.activeLens?.videoZoomLimit ?: return
+            videoSession?.zoomTo(intent.factor.coerceIn(1f, limit))
+            return
+        }
         if (state.creative.busy || state.capture.inFlight || state.capture.bursting || state.video.phase != RecordingPhase.IDLE) return
         if (intent is CameraIntent.SetMode) {
             if (intent.mode.isCreative && state.activeLens?.supports(intent.mode) != true) return
@@ -293,7 +311,10 @@ internal class SessionEngine<S : Any>(
         wanted.update { it.copy(settings = next, attempt = 0, preset = null) }
     }
     // Preserve the lifecycle boundary even if resume arrives before the collector runs.
-    fun stop() = wanted.update { it.copy(started = false, attempt = 0, revision = it.revision + 1, preset = null) }
+    @Synchronized fun stop() {
+        wanted.update { it.copy(started = false, attempt = 0, revision = it.revision + 1, preset = null) }
+        controls.update { it.copy(torchEnabled = false) }
+    }
 
     @Synchronized
     fun control(intent: CameraIntent.Control) {
@@ -318,7 +339,8 @@ internal class SessionEngine<S : Any>(
                 val ae = !old.manualExposure && !old.aeLocked && lens.maxAeRegions > 0
                 val af = old.focusDistance == null && !old.afLocked && lens.maxAfRegions > 0
                 if (!ae && !af) return
-                old.copy(meteringPoint = intent.point)
+                val zoom = if (state.mode == CameraMode.VIDEO) videoSession?.zoom?.applied else null
+                old.copy(meteringPoint = intent.point.copy(videoZoom = zoom ?: 1f))
             }
         }
         val next = Manual3AMath.clamp(requested, lens)
@@ -347,6 +369,8 @@ internal class SessionEngine<S : Any>(
     @Synchronized
     fun select(key: String) {
         val snapshot = current.value
+        if (snapshot.mode == CameraMode.VIDEO && snapshot.video.lensSelectionLocked &&
+            snapshot.phase != CameraPhase.ERROR && key != snapshot.selectedKey) return
         val lens = snapshot.map.lenses.find { it.key == key } ?: return
         if (snapshot.video.phase == RecordingPhase.RECORDING) {
             val locked = snapshot.video.settings?.option ?: return
@@ -434,6 +458,8 @@ internal class SessionEngine<S : Any>(
         val take = settings?.copy(option = videoPlans[target.attempt].first)
         val (route, size) = plans[target.attempt]
         val lens = if (take == null) selected.forRoute(route, map) else selected.forVideo(take.option, map)
+        val retainFraming = take != null && before.mode == CameraMode.VIDEO && before.selectedKey == lens.key && preset == null
+        val initialZoom = if (retainFraming) before.video.zoomTarget.coerceIn(1f, lens.videoZoomLimit ?: 1f) else 1f
         val lapse = if (target.mode == CameraMode.TIMELAPSE) timelapse[target.attempt] else null
         val paintSize = if (target.mode == CameraMode.LIGHT_PAINT) lens.lightPaintSizes[route] else null
         val spec = PreviewSpec(size, route.sensorOrientation, lens.facing, take?.option?.size ?: lapse?.size ?: paintSize)
@@ -459,7 +485,8 @@ internal class SessionEngine<S : Any>(
                 monitoring = captures.monitoring, deviceLevel = current.value.deviceLevel,
                 creative = creative.admit(lapse),
                 looks = captures.looks, luts = catalog, gpuAvailable = captures.renderer != null,
-                video = VideoStatus(settings = take, lastSavedPath = before.video.lastSavedPath,
+                video = VideoStatus(settings = take, zoomTarget = initialZoom, lastSavedPath = before.video.lastSavedPath,
+                    lensSelectionLocked = retainFraming && before.video.lensSelectionLocked,
                     actual = before.video.actual.takeIf { take != null && take == before.video.settings },
                     error = before.video.error.takeIf { preset == null && take != null && take == before.video.settings })
             ).also { current.value = it }
@@ -512,7 +539,7 @@ internal class SessionEngine<S : Any>(
                 } else if (take == null) {
                     stream(route, target.surface, map, lens, spec, controls.asStateFlow(), report)
                 } else {
-                    val session = VideoSession(activate = { active, option ->
+                    val session = VideoSession(initialZoom = initialZoom, activate = { active, option ->
                         synchronized(this) {
                             if (wanted.value == target) {
                                 expireTap?.cancel()
@@ -522,7 +549,7 @@ internal class SessionEngine<S : Any>(
                                 controls.value = next
                                 log("Recording controls key=${active.key} $next")
                                 current.update { it.copy(selectedKey = active.key, activeLens = active, controls = next,
-                                    telemetry = null, video = it.video.copy(settings = take.copy(option = option.copy(
+                                    telemetry = null, video = it.video.copy(zoomTarget = 1f, settings = take.copy(option = option.copy(
                                         size = take.option.size, openGate = take.option.openGate)))) }
                             }
                         }
@@ -584,10 +611,27 @@ private fun CameraState.presetReadout(preset: CameraPreset, result: CameraTeleme
 
 /** A one-shot request mailbox belonging to exactly one configured camera session. */
 internal class VideoSession(
+    initialZoom: Float = 1f,
     val activate: (LensCapabilities, VideoOption) -> Unit,
     val update: ((VideoStatus) -> VideoStatus) -> Unit,
 ) {
     private var pending: LensCapabilities? = null
+    @Volatile var zoom = FrameZoom(initialZoom)
+        private set
+
+    @Synchronized fun zoomTo(factor: Float) {
+        if (stopping || pending != null || factor == zoom.target) return
+        zoom.target = factor
+        update { it.copy(zoomTarget = factor) }
+    }
+
+    /** Commit a change only after sensor and encoder confirmation. A failed probe must
+     * retain the exact framing, manual targets and metering of the original lens. */
+    fun confirmLens(originalKey: String, lens: LensCapabilities, option: VideoOption) {
+        if (lens.key == originalKey) return
+        zoom = FrameZoom()
+        activate(lens, option)
+    }
 
     @Synchronized fun requestLens(lens: LensCapabilities) {
         if (!requested || stopping) return
@@ -629,7 +673,7 @@ internal fun LensCapabilities.forRoute(route: LensRoute, map: LensCapabilityMap)
     val trigger = supportsAfLock && p.supportsAfLock && (continuous || auto)
     val focus = minFocusDistance?.let { child -> p.minFocusDistance?.let { minOf(child, it) } }
     val bound = route is LensRoute.LogicalPhysicalSurface
-    return copy(manual = manual.copy(
+    return copy(rawPreviewSize = rawPreviewSize.takeUnless { route is LensRoute.LogicalZoomRatio }, manual = manual.copy(
         physicalIso = bound && p.physicalIso,
         physicalExposure = bound && p.physicalExposure,
         physicalFrameDuration = bound && p.physicalFrameDuration,

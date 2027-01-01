@@ -32,6 +32,13 @@ android {
         }
     }
     buildTypes {
+        // A separate data sandbox lets device QA coexist with the installed signed beta.
+        create("qa") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".qa"
+            versionNameSuffix = "-qa"
+            matchingFallbacks += "debug"
+        }
         release {
             isDebuggable = false
             isMinifyEnabled = false

@@ -35,14 +35,23 @@ internal class DngCaptureWriter(
     private val captures: CaptureBridge,
     private val onSaved: (SavedCapture) -> Unit,
     private val onDropped: (String) -> Unit,
+    private val onMissingDngMetadata: (String) -> Unit,
+    private val rawView: RawPhotoPreview? = null,
 ) : AutoCloseable {
-    private data class Shot(val result: CaptureResult, val rotation: Int, val physicalId: String?, val jpeg: JpegSettings?)
+    private data class Shot(val result: CaptureResult, val rotation: Int, val physicalId: String?, val jpeg: JpegSettings?,
+                            val preview: Boolean = false)
 
     private val storage = CaptureStorage(context.applicationContext)
     // Reserve a slot for acquisition so the next callback can always drain the producer.
     private val capacity = (reader.maxImages - 1).coerceIn(1, 3)
     private val lifecycle = RawCaptureLifecycle(capacity)
-    private val pairing = FramePairing<Image, Shot>(capacity, RawCaptureLifecycle.timeoutMs(0), ::queue, onDropped)
+    // Repeating requests and stills share one RAW surface. Only the still callback may
+    // enqueue a disk write. Reserve three writes and at most one in-flight preview lease.
+    private var previewBusy = false
+    private val pairing = FramePairing<Image, Shot>(capacity, RawCaptureLifecycle.timeoutMs(0), ::queue, onDropped,
+        resultCapacity = if (rawView == null) capacity else 12,
+        dropResult = { shot, reason -> if (!shot.preview) onDropped(reason) },
+        disposable = { it.preview })
     // Until metadata arrives an image has no request ID. Long exposures run singly.
     @Volatile var imageWaitMs = RawCaptureLifecycle.timeoutMs(0)
     private val thread = HandlerThread("Iris-image-pairing").apply { start() }
@@ -95,7 +104,29 @@ internal class DngCaptureWriter(
         }
     }
 
+    @Synchronized
+    fun preview(metadata: CaptureResult) {
+        if (closed || rawView == null) return
+        val stamp = metadata[CaptureResult.SENSOR_TIMESTAMP] ?: return
+        handler.post {
+            pairing.result(stamp, Shot(metadata, 0, null, null, preview = true), SystemClock.uptimeMillis(), 500)
+            scheduleExpiry()
+        }
+    }
+
     private fun queue(image: Image, shot: Shot) {
+        if (shot.preview) {
+            if (previewBusy || rawView == null) return image.close()
+            previewBusy = true
+            rawView.submit(image, shot.result) {
+                image.close()
+                handler.post {
+                    previewBusy = false
+                    releaseIfDrained()
+                }
+            }
+            return
+        }
         if (!lifecycle.beginWrite(image.timestamp, shot.result[CaptureResult.SENSOR_TIMESTAMP])) {
             image.close()
             return onDropped("Reader busy or timestamp mismatch")
@@ -109,7 +140,11 @@ internal class DngCaptureWriter(
                     releaseIfDrained()
                     outcome.fold(onSaved) { error ->
                         Log.e(VERIFY, "Capture save failed", error)
-                        onDropped(error.message ?: "Capture save failed")
+                        val reason = error.message ?: "Capture save failed"
+                        if (shot.jpeg == null && (error is IllegalArgumentException || error is IllegalStateException) &&
+                            reason.contains("Missing metadata fields for tag", ignoreCase = true)) {
+                            onMissingDngMetadata(reason)
+                        } else onDropped(reason)
                     }
                 }
             }
@@ -173,7 +208,7 @@ internal class DngCaptureWriter(
     }
 
     private fun releaseIfDrained() {
-        if (!lifecycle.drained) return
+        if (!lifecycle.drained || previewBusy) return
         reader.close()
         thread.quitSafely()
     }

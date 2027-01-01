@@ -35,6 +35,7 @@ data class ManualCapabilities(
     val physicalIso: Boolean = false,
     val physicalExposure: Boolean = false,
     val physicalFrameDuration: Boolean = false,
+    val daylightGains: RggbGains? = null,
 )
 
 /** cameraId is always an openable ID. Only the physical route binds an output to a child. */
@@ -82,7 +83,11 @@ data class LensCapabilities(
     val video: VideoCapabilities = VideoCapabilities(),
     val lightPaintSizes: Map<LensRoute, Dimensions> = emptyMap(),
     val timelapseOptions: List<VideoOption> = emptyList(),
+    val rawPreviewSize: Dimensions? = null,
+    /** Maximum digital crop relative to this lens, independent of optical routing. */
+    val maxDigitalZoom: Float? = null,
 ) {
+    val videoZoomLimit get() = maxDigitalZoom?.takeIf { it.isFinite() && it > 1f }
     val detents by lazy { ManualDetents.from(this) }
     val pipelines get() = video.options.map { it.pipeline }.toSet()
     val rawVideoSizes get() = video.options.filter { it.pipeline == VideoPipelineMode.RAW_ISP }
@@ -159,11 +164,13 @@ data class LensCapabilityMap(
                     activeArray = camera.activeArray,
                     routes = routes,
                     rawSensorSupported = camera.rawSensorSupported,
+                    rawPreviewSize = camera.rawPreviewSize?.takeIf { routes.any { it !is LensRoute.LogicalZoomRatio } },
                     jpegSupported = camera.jpegSupported,
                     flashAvailable = camera.flashAvailable,
                     dynamicRangeProfiles = camera.dynamicRangeProfiles,
                     sensorSizeMm = camera.sensorSizeMm,
                     zoomRatioRange = owner?.zoomRatioRange ?: camera.zoomRatioRange,
+                    maxDigitalZoom = camera.maxDigitalZoom ?: camera.zoomRatioRange?.endInclusive,
                     manual = camera.manual,
                 )
             }
@@ -199,6 +206,8 @@ internal data class CameraInfo(
     val manual: ManualCapabilities = ManualCapabilities(),
     val jpegSupported: Boolean = false,
     val flashAvailable: Boolean = false,
+    val rawPreviewSize: Dimensions? = null,
+    val maxDigitalZoom: Float? = null,
 ) {
     // A preview budget only. Every candidate must come from the stream configuration map.
     val preview = sizes.filter { it.width > 0 && it.height > 0 }.distinct().sortedWith(

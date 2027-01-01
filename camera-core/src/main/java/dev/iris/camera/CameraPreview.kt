@@ -34,7 +34,6 @@ internal class CameraPreview(
     private val context: Context,
     private val captures: CaptureBridge,
 ) {
-    @SuppressLint("MissingPermission") // MainActivity gates Start on the runtime CAMERA grant.
     suspend fun stream(
         route: LensRoute,
         surface: Surface,
@@ -43,6 +42,31 @@ internal class CameraPreview(
         preview: PreviewSpec,
         controls: StateFlow<ManualControls>,
         publish: (CameraTelemetry) -> Unit,
+    ) {
+        val size = lens.rawPreviewSize
+        if (size != null && captures.preferRawPreview && captures.renderer != null &&
+            route !is LensRoute.LogicalZoomRatio && preview.sensorOrientation != null) {
+            try {
+                val id = (route as? LensRoute.LogicalPhysicalSurface)?.physicalId ?: route.cameraId
+                val raw = RawPhotoPreview(size, manager.getCameraCharacteristics(id),
+                    manager.getCameraCharacteristics(route.cameraId))
+                return open(route, surface, map, lens, preview, controls, publish, raw)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!surface.isValid) throw error
+                Log.w(VERIFY, "RAW photo preview unavailable key=" + lens.key + ", using device preview", error)
+            }
+        }
+        open(route, surface, map, lens, preview, controls, publish, null)
+    }
+
+    @SuppressLint("MissingPermission") // MainActivity gates Start on the runtime CAMERA grant.
+    private suspend fun open(
+        route: LensRoute, surface: Surface, map: LensCapabilityMap, lens: LensCapabilities,
+        preview: PreviewSpec, controls: StateFlow<ManualControls>, publish: (CameraTelemetry) -> Unit,
+        rawView: RawPhotoPreview?,
     ) {
         check(surface.isValid) { "Preview surface destroyed before open" }
         val owner = Owner()
@@ -53,15 +77,19 @@ internal class CameraPreview(
             currentCoroutineContext().ensureActive()
             check(surface.isValid) { "Preview surface destroyed during open" }
             render = captures.renderer?.open(RenderPlan(surface, preview, context.previewRotationDegrees(),
-                monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks }))
-            val target = render?.let { requireNotNull(it.cameraSurface) } ?: surface
-            val session = configure(owner, device, target, route, lens, preview)
+                monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks },
+                photoRawSize = rawView?.size, onStats = { stats -> rawView?.displayed(stats) }))
+            if (rawView != null) rawView.renderer = requireNotNull(render)
+            val output = render?.cameraSurface ?: surface
+            val session = configure(owner, device, output, route, lens, preview, rawView)
             val stills = owner.stills
+            val target = stills?.previewTarget ?: output
             currentCoroutineContext().ensureActive()
             val callback = object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult,
                 ) {
+                    stills?.previewResult(result)
                     owner.results.trySend(result)
                 }
             }
@@ -81,6 +109,7 @@ internal class CameraPreview(
                 // Rebuild from the template to remove stale gains, regions and sensor keys on AUTO.
                 val builder = requests.builder(device, CameraDevice.TEMPLATE_PREVIEW, next).apply {
                     addTarget(target)
+                    rawView?.configure(this)
                     if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
                         set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
                     }
@@ -127,6 +156,7 @@ internal class CameraPreview(
                         }
                     }
                 })
+            var lastDisplayedStill = stills?.lastFrameNumber
             var previous: CameraTelemetry? = null
             var lastReported = 0L
             var firstTimestamp: Long? = null
@@ -138,7 +168,7 @@ internal class CameraPreview(
                 var result = withTimeoutOrNull(timeoutMs) { owner.results.receive() }
                 var extended = false
                 while (result == null) {
-                    // Burst requests also render to the viewfinder. As long as they advance,
+                    // Still capture can temporarily own the only RAW surface. While frames advance,
                     // the absence of a repeating callback does not indicate a stalled camera.
                     val current = stills?.lastFrameNumber
                     check(current != lastStill || (!extended && stills?.inFlight == true)) {
@@ -150,10 +180,19 @@ internal class CameraPreview(
                         RawCaptureLifecycle.timeoutMs(lens.exposureTimeRangeNs?.last ?: 0L) else 0L
                     result = withTimeoutOrNull(FRAME_MS + allowanceMs) { owner.results.receive() }
                 }
-                render?.checkHealth()
+                if (rawView == null) render?.checkHealth()
+                else {
+                    // A long exposure or burst may span multiple timeout windows. Give the
+                    // repeating request time to replenish the view after the last still.
+                    val completed = stills?.lastFrameNumber
+                    val capturing = stills?.inFlight == true || completed != lastDisplayedStill
+                    lastDisplayedStill = completed
+                    if (!rawView.ready(capturing)) continue
+                }
                 val physical = result.physicalResult(route)
-                val frame = result.telemetry(device.id, route, map, physical)
-                requests.observe(physical ?: result, frame.capture)
+                val frame = result.telemetry(device.id, route, map, physical).copy(
+                    photoPreview = if (rawView != null) PhotoPreviewSource.SENSOR_RAW else PhotoPreviewSource.DEVICE)
+                requests.observe(physical ?: result, frame.capture, frame.confirms(lens, route))
                 val tag = result.request.tag as Long
                 val timestamp = result[CaptureResult.SENSOR_TIMESTAMP]
                 if (firstTimestamp == null) firstTimestamp = timestamp
@@ -191,25 +230,30 @@ internal class CameraPreview(
     /** An advertised output size does not guarantee a particular multi-stream combination. */
     private suspend fun configure(
         owner: Owner, device: CameraDevice, surface: Surface, route: LensRoute,
-        lens: LensCapabilities, preview: PreviewSpec,
+        lens: LensCapabilities, preview: PreviewSpec, rawView: RawPhotoPreview?,
     ): CameraCaptureSession {
-        val plans = lens.stillStreamPlans(captures.preferredCapture.mode)
-        for ((raw, jpeg) in plans) {
+        val preferred = if (captures.canWriteDng(lens.key, route)) captures.preferredCapture.mode
+            else CaptureMode.CLEAN_JPEG
+        val plans = lens.stillStreamPlans(preferred)
+        // Never sacrifice a still format to get RAW live view. Retry the normal
+        // device combination if the full advertised set cannot be configured.
+        for ((raw, jpeg) in if (rawView != null) plans.take(1) else plans) {
             currentCoroutineContext().ensureActive()
             check(surface.isValid) { "Preview surface lost" }
-            val output = OutputConfiguration(surface).apply {
+            val output = if (rawView != null) null else OutputConfiguration(surface).apply {
                 if (route is LensRoute.LogicalPhysicalSurface) setPhysicalCameraId(route.physicalId)
             }
             try {
                 val stills = if (raw || jpeg) StillSession(context, manager, route, lens, preview,
-                    surface, captures, raw, jpeg) else null
+                    surface, captures, raw, jpeg, rawView) else null
                 owner.stills = stills
                 val extras = stills?.outputs.orEmpty()
                 if (stills != null && extras.isEmpty()) continue
+                if (rawView != null) check(raw && extras.size == (if (jpeg) 2 else 1)) { "Missing still reader" }
                 val configured = CompletableDeferred<CameraCaptureSession?>()
                 owner.configuring.set(configured)
                 device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                    listOf(output) + extras, executor, owner.sessionCallback(configured)))
+                    listOfNotNull(output) + extras, executor, owner.sessionCallback(configured)))
                 val attempt = withTimeoutOrNull(OPEN_MS) { Result.success(configured.await()) }
                     ?: error("Camera configuration timed out")
                 val session = attempt.getOrThrow()

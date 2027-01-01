@@ -1,5 +1,7 @@
 # AGENTS.md — Engineering Rules & Architecture
 
+Read [PROJECT_PHILOSOPHY.md](PROJECT_PHILOSOPHY.md) before designing or implementing features. It explains IrisI's product intent, image integrity, recording interactions, UI principles, and evidence standards. Use [docs/CHECKPOINT.md](docs/CHECKPOINT.md) for current implementation and verification status.
+
 ## 1. Strict 3-Layer Architecture
 Never mix Camera2, GPU rendering, and UI code in the same class or module.
 - `camera-core`: Pure Kotlin. Owns `CameraManager`, `CameraDevice`, `CameraCaptureSession`, `CaptureRequest`, `MediaCodec`/`MediaMuxer`, and `AudioRecord`. Exposes immutable `StateFlow<CameraState>` and accepts typed `CameraIntent` commands.

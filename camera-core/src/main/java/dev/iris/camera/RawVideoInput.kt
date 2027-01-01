@@ -10,24 +10,13 @@ import android.util.Log
 
 /** The camera worker polls both queues. Only paired image leases cross to the GL thread. */
 internal class RawVideoInput(
-    private val size: Dimensions, sensor: Keys, private val offsetNs: Long,
+    size: Dimensions, sensor: Keys, offsetNs: Long,
     private val render: RenderSession,
 ) : AutoCloseable {
-    private val cfa = when (sensor[Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT]) {
-        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> BayerPattern.RGGB
-        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> BayerPattern.GRBG
-        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> BayerPattern.GBRG
-        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> BayerPattern.BGGR
-        else -> error("Unsupported RAW mosaic")
-    }
-    private val black = sensor[Keys.SENSOR_BLACK_LEVEL_PATTERN]?.let { pattern ->
-        FloatArray(4) { pattern.getOffsetForIndex(it % 2, it / 2).toFloat() }
-    }
-    private val white = sensor[Keys.SENSOR_INFO_WHITE_LEVEL]
+    private val decoder = BayerDecoder(size, sensor, offsetNs)
     // Two unmatched images, two GL leases and one slot for the next acquisition.
     private val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, 5)
     val surface get() = reader.surface
-    private var logged = false
     private var lastPairNs = System.nanoTime()
     var dropped = 0L
         private set
@@ -52,7 +41,35 @@ internal class RawVideoInput(
     }
 
     private fun pair(image: Image, result: Result) {
-        val frame = try {
+        val frame = decoder.frame(image, result, image::close)
+        lastPairNs = System.nanoTime()
+        render.submitRaw(frame)
+    }
+
+    /** Called after the renderer has released every in-flight plane. */
+    override fun close() {
+        pairing.clear()
+        reader.close()
+    }
+}
+
+/** Decode calibration from the sensor that supplied this plane. The caller owns the lease. */
+internal class BayerDecoder(private val size: Dimensions, sensor: Keys, private val offsetNs: Long = 0) {
+    private var logged = false
+    private val cfa = when (sensor[Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT]) {
+        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> BayerPattern.RGGB
+        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> BayerPattern.GRBG
+        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> BayerPattern.GBRG
+        Keys.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> BayerPattern.BGGR
+        else -> error("Unsupported RAW mosaic")
+    }
+    private val black = sensor[Keys.SENSOR_BLACK_LEVEL_PATTERN]?.let { pattern ->
+        FloatArray(4) { pattern.getOffsetForIndex(it % 2, it / 2).toFloat() }
+    }
+    private val white = sensor[Keys.SENSOR_INFO_WHITE_LEVEL]
+
+    fun frame(image: Image, result: Result, release: () -> Unit): BayerFrame {
+        return try {
             require(image.width == size.width && image.height == size.height && image.format == ImageFormat.RAW_SENSOR)
             val plane = image.planes.single()
             require(plane.pixelStride == 2 && plane.rowStride >= size.width * 2)
@@ -67,28 +84,23 @@ internal class RawVideoInput(
             val transform = requireNotNull(result[Result.COLOR_CORRECTION_TRANSFORM]) { "Missing RAW color transform" }
             val matrix = FloatArray(9) { transform.getElement(it % 3, it / 3).toFloat() }
             require(gains.all { it.isFinite() && it > 0f } && matrix.all { it.isFinite() })
+            // Sensor planes exclude the HAL's post-RAW gain. Preserve the measured value
+            // for SDR development, without changing the plane or DNG metadata.
+            val boost = result[Result.CONTROL_POST_RAW_SENSITIVITY_BOOST]?.takeIf { it > 0 } ?: 100
             val shading = result[Result.STATISTICS_LENS_SHADING_CORRECTION_MAP]
             val correction = shading?.let { map -> FloatArray(map.gainFactorCount).also { map.copyGainFactors(it, 0) } }
             val grid = shading?.let { Dimensions(it.columnCount, it.rowCount) }
             if (!logged) {
                 Log.i(VERIFY, "RAW_SENSOR paired timestamp=${image.timestamp} offsetNs=$offsetNs size=$size " +
                     "stride=${plane.rowStride} cfa=$cfa dynamic=${dynamic != null} black=${floor.contentToString()} " +
-                    "white=$peak gains=${gains.contentToString()} matrix=${matrix.contentToString()} shading=$grid")
+                    "white=$peak postRawBoost=$boost gains=${gains.contentToString()} matrix=${matrix.contentToString()} shading=$grid")
                 logged = true
             }
             BayerFrame(plane.buffer, plane.rowStride, image.timestamp + offsetNs, cfa, floor, peak,
-                gains, matrix, correction, grid, image::close)
+                gains, matrix, correction, grid, boost / 100f, release)
         } catch (failure: Throwable) {
-            image.close()
+            release()
             throw failure
         }
-        lastPairNs = System.nanoTime()
-        render.submitRaw(frame)
-    }
-
-    /** Called after the renderer has released every in-flight plane. */
-    override fun close() {
-        pairing.clear()
-        reader.close()
     }
 }

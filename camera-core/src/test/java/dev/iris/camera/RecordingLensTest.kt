@@ -19,7 +19,7 @@ class RecordingLensTest {
 
     @Test fun switchingDoesNotStopOrRestartTake() {
         var state = VideoStatus()
-        val owner = VideoSession({ _, _ -> }) { state = it(state) }
+        val owner = VideoSession(activate = { _, _ -> }) { state = it(state) }
         owner.requestLens(lens)
         assertNull(owner.takeLens())
         owner.start()
@@ -32,5 +32,18 @@ class RecordingLensTest {
         owner.requestLens(lens)
         assertNull(owner.takeLens())
         assertEquals(RecordingPhase.STOPPING, state.phase)
+    }
+
+    @Test fun failedSwitchKeepsThePreviousCropAndSuccessfulSwitchResetsItOnce() {
+        var switched = 0
+        val session = VideoSession(initialZoom = 2f, activate = { _, _ -> switched++ }) {}
+        val original = session.zoom
+        session.confirmLens(lens.key, lens, option)
+        assertSame(original, session.zoom)
+        assertEquals(2f, session.zoom.applied, 0f)
+        assertEquals(0, switched)
+        session.confirmLens(lens.key, lens.copy(key = "next"), option)
+        assertEquals(1f, session.zoom.applied, 0f)
+        assertEquals(1, switched)
     }
 }

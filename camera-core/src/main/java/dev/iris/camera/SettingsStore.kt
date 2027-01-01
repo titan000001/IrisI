@@ -36,6 +36,8 @@ data class AppSettings(
     val selfTimerSec: Int = 0,
     val jpegQuality: Int = 98,
     val volumeKeyMode: VolumeKeyMode? = null,
+    val preferRawPreview: Boolean = true,
+    val preferredAudioInput: String? = null,
 ) {
     val effectiveVolumeKeyMode: VolumeKeyMode
         get() = volumeKeyMode ?: if (volumeShutter) VolumeKeyMode.SHUTTER else VolumeKeyMode.SYSTEM
@@ -51,7 +53,8 @@ data class AppSettings(
         val available = caps.options.filter { it.pipeline == pipeline }.ifEmpty { caps.options }
         val matching = available.filter { it.profile == profile }.ifEmpty { available }
         val base = caps.copy(options = matching).resolve(null) ?: return null
-        return caps.resolve(base.copy(bitrate = bitrate, audio = AudioSettings(mic, null, rate, audioBitrate)))
+        val input = caps.audio.preferredInput(preferredAudioInput)
+        return caps.resolve(base.copy(bitrate = bitrate, audio = AudioSettings(mic, input?.id, rate, audioBitrate)))
     }
 
     fun stillFor(available: Collection<CaptureMode>): CaptureMode? =

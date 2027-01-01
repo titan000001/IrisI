@@ -1,5 +1,7 @@
 # GOAL.md — Master Project Roadmap
 
+Feature design follows [the project philosophy](PROJECT_PHILOSOPHY.md) and [engineering rules](AGENTS.md). Current qualification results and unfinished checks live in [the checkpoint index](docs/CHECKPOINT.md).
+
 ## Phase 0: Audit & Salvage
 - [x] Scan previous repository and produce `SALVAGE_REPORT.md` mapping working code for DNG capture, Open Gate / binning modes, Log/Rec.709/HLG video profiles, and Pro Audio.
 - [x] Initialize clean 3-module/package structure (`camera-core`, `render-core`, `ui-viewfinder`) on a fresh branch.

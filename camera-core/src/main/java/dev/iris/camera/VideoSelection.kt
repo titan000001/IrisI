@@ -36,7 +36,7 @@ private fun AudioCapabilities.resolve(old: AudioSettings, intent: CameraIntent.V
         is CameraIntent.SetAudioBitrate -> old.copy(bitrate = intent.bps)
         else -> old
     }
-    val id = requested.deviceId?.takeIf { key -> inputs.any { it.id == key } }
+    val id = requested.deviceId?.takeIf { key -> inputs.any { it.id == key && it.sampleRates.isNotEmpty() } }
     val rates = ratesFor(id)
     if (sources.isEmpty() || rates.isEmpty() || bitrates.isEmpty()) return null
     return AudioSettings(

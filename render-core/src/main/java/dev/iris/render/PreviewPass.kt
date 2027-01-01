@@ -44,7 +44,8 @@ internal class PreviewPass(private val plan: RenderPlan, private val assets: Ass
     private val clean by lazy { ColorTarget(view) }
     private val sampler by lazy { HistogramSampler(plan.onHistogram) }
     private val program by lazy { linkProgram(assets, "monitor.frag") }
-    private fun loc(name: String) = glGetUniformLocation(program, name)
+    private val locations = mutableMapOf<String, Int>()
+    private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(program, name) }
     private var last = MonitoringSettings()
 
     fun draw(shader: GradeProgram, lut: Boolean, paint: ColorTarget?, now: Long) {
@@ -54,7 +55,8 @@ internal class PreviewPass(private val plan: RenderPlan, private val assets: Ass
             last = settings
         }
         val effects = settings.showZebras || settings.showFocusPeaking
-        if (paint == null && !effects && !settings.showHistogram) {
+        val sample = settings.showHistogram && sampler.ready(now)
+        if (paint == null && !effects && !sample) {
             shader.draw(false, lut)
             return
         }
@@ -62,7 +64,7 @@ internal class PreviewPass(private val plan: RenderPlan, private val assets: Ass
             glBindFramebuffer(GL_FRAMEBUFFER, it.framebuffer)
             shader.draw(false, lut)
         }
-        if (settings.showHistogram) sampler.sample(source, now)
+        if (sample) sampler.sample(source, now)
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, view.width, view.height)
         glUseProgram(program)
@@ -91,7 +93,7 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
     private val bytes = size.width * size.height * 4
     private val pbo = IntArray(1)
     private var fence = 0L
-    private var lastSample = 0L
+    private val cadence = HistogramCadence()
     private var lastLog = 0L
 
     init {
@@ -101,10 +103,11 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
     }
 
-    fun sample(source: ColorTarget, now: Long) {
+    // Retire the last readback even when this frame can go straight to the display.
+    fun ready(now: Long): Boolean {
         if (fence != 0L) {
             when (glClientWaitSync(fence, 0, 0L)) {
-                GL_TIMEOUT_EXPIRED -> return
+                GL_TIMEOUT_EXPIRED -> return false
                 GL_WAIT_FAILED -> error("Histogram fence failed")
             }
             glDeleteSync(fence)
@@ -123,8 +126,11 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
                 }
             }
         }
-        if (now - lastSample < 75_000_000L) return
-        lastSample = now
+        return cadence.due(now)
+    }
+
+    fun sample(source: ColorTarget, now: Long) {
+        cadence.submitted(now)
         glBindFramebuffer(GL_READ_FRAMEBUFFER, source.framebuffer)
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.framebuffer)
         glBlitFramebuffer(0, 0, source.size.width, source.size.height, 0, 0, size.width, size.height,
@@ -135,4 +141,10 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
         fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
     }
+}
+
+internal class HistogramCadence {
+    private var last: Long? = null
+    fun due(now: Long) = last?.let { now - it >= 75_000_000L } ?: true
+    fun submitted(now: Long) { last = now }
 }

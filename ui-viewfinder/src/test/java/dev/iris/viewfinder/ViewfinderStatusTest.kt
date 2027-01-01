@@ -33,6 +33,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ViewfinderStatusTest {
+    @Test fun afDisplayNamesAndRouteChanges() {
+        assertEquals(listOf("PASSIVE", "SCAN", "LOCKED", "IDLE"),
+            listOf("PASSIVE_FOCUSED", "PASSIVE_SCAN", "FOCUSED_LOCKED", "INACTIVE").map(::compactAf))
+        val mic = dev.iris.camera.AudioInput(42, "External #42", listOf(48000))
+        val caps = dev.iris.camera.AudioCapabilities(inputs = listOf(mic))
+        assertEquals(mic, caps.preferredInput("External #15"))
+        assertNull(caps.preferredInput("Other #42"))
+        assertNull(caps.copy(inputs = listOf(mic, mic.copy(id = 43, name = "External #43"))).preferredInput("External #15"))
+    }
     private val size = Dimensions(128, 96)
     private val route = LensRoute.DirectOpen("fixture", listOf(size), null)
     private val option = VideoOption(size, true, 30, ColorProfile.LOG, "fixture", "video/hevc", 1..10,
@@ -41,11 +50,23 @@ class ViewfinderStatusTest {
 
     @Test fun openingAnotherPanelReplacesThePreviousEditorAndTheSameTapDismisses() {
         val panels = listOf(FinderPanel.Monitor, FinderPanel.Source, FinderPanel.Format,
-            FinderPanel.Lenses, FinderPanel.Telemetry) + FinderPanel.Manual.entries
+            FinderPanel.Zoom, FinderPanel.Timer, FinderPanel.Telemetry) + FinderPanel.Manual.entries
         for (first in panels) {
             assertEquals(first, null.toggle(first))
             assertNull(first.toggle(first))
             for (other in panels.filter { it != first }) assertEquals(other, first.toggle(other))
+        }
+    }
+
+    @Test fun precisionZoomIncludesFractionalEndpointsAndMonotonicTicks() {
+        for (limit in listOf(1.01f, 1.2f, 2f, 3.57f, 8f, 29.75f, 100f)) {
+            val ticks = ZoomTicks(limit)
+            assertEquals(1f, ticks.ratio(0), 0f)
+            assertEquals(limit, ticks.ratio(ticks.last), 0f)
+            for (index in 1..ticks.last) {
+                assertTrue(ticks.ratio(index) > ticks.ratio(index - 1))
+                assertEquals(index, ticks.index(ticks.ratio(index)))
+            }
         }
     }
 
@@ -154,6 +175,32 @@ class ViewfinderStatusTest {
             assertFalse(source.copy(pitchDegrees = 1.5f).relativeTo(degrees).isLevel)
             assertFalse(source.copy(rollDegrees = roll - 1.5f).relativeTo(degrees).isLevel)
         }
+    }
+
+    @Test fun videoSetupLocksExplainWhyChangesAreUnavailable() {
+        assertNull(RecordingPhase.IDLE.videoSetupLockReason())
+        assertEquals("Stop recording to change video settings", RecordingPhase.RECORDING.videoSetupLockReason())
+        assertEquals("Saving recording · wait to change video settings", RecordingPhase.STOPPING.videoSetupLockReason())
+
+        val idle = CameraState(mode = CameraMode.VIDEO, video = video)
+        assertNull(idle.videoSetupLockReason())
+        assertEquals(RecordingPhase.RECORDING.videoSetupLockReason(),
+            idle.copy(video = video.copy(phase = RecordingPhase.RECORDING)).videoSetupLockReason())
+        assertEquals(RecordingPhase.STOPPING.videoSetupLockReason(),
+            idle.copy(video = video.copy(phase = RecordingPhase.STOPPING)).videoSetupLockReason())
+        assertEquals("Wait for the current capture to finish",
+            idle.copy(capture = CaptureStatus(inFlight = true)).videoSetupLockReason())
+        assertEquals("Wait for the current capture to finish",
+            idle.copy(capture = CaptureStatus(bursting = true)).videoSetupLockReason())
+    }
+
+    @Test fun bitratePickerEstimatesVideoBytesPerMinuteInDecimalUnits() {
+        assertNull(0.bytesPerMinute())
+        assertNull((-1).bytesPerMinute())
+        assertEquals(375_000_000L, 50_000_000.bytesPerMinute())
+        assertEquals("375.0 MB", 50_000_000.bytesPerMinute()!!.fileSize())
+        assertEquals("7.5 MB", 1_000_000.bytesPerMinute()!!.fileSize())
+        assertEquals("7.50 GB", 1_000_000_000.bytesPerMinute()!!.fileSize())
     }
 }
 

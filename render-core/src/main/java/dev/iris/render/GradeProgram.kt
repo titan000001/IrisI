@@ -35,24 +35,30 @@ internal fun linkProgram(assets: AssetManager, fragment: String, raw: Boolean = 
 
 /** All GL names belong to the session's private context and die with it. */
 internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) {
-    private val program = linkProgram(assets, "iris.frag", plan.option?.pipeline == VideoPipelineMode.RAW_ISP)
+    private val program = linkProgram(assets, "iris.frag", plan.pipeline == VideoPipelineMode.RAW_ISP)
     fun bind() = glUseProgram(program)
-    var input = plan.option?.inputSize ?: plan.lightPaintSize ?: plan.preview.size
+    var input = plan.option?.inputSize ?: plan.photoRawSize ?: plan.lightPaintSize ?: plan.preview.size
         private set
-    private val output = plan.option?.size ?: input
+    private val output = plan.option?.size ?: if (plan.photoRawSize != null) plan.preview.framing else input
     private var crop = VideoCrop.center(input, output)
+    var videoZoom = 1f
     private var firstTransform = true
     private val locations = mutableMapOf<String, Int>()
     private fun loc(name: String) = locations.getOrPut(name) { glGetUniformLocation(program, name) }
     private val textures = IntArray(3)
+    // Translated GLES can stall on a client pointer to a camera-owned R16UI plane.
+    // Stage through an unpack buffer there, retaining direct uploads on native GLES.
     private val unpack = IntArray(1)
+    private var shadingStorage: Dimensions? = null
+    private var previousShading: FloatArray? = null
+    private val matrixColumns = FloatArray(9)
     val transform = FloatArray(16)
     private var front = plan.preview.facing == Facing.FRONT
     private var sensor = plan.preview.sensorOrientation ?: 0
     private val angle get() = sensor + if (front) plan.rotationDegrees else -plan.rotationDegrees
     private var encodeTransform = RecordingTransform(0, false, false)
     val previewTurns get() = ((angle + 360) % 360) / 90
-    private val raw = plan.option?.pipeline == VideoPipelineMode.RAW_ISP
+    private val raw = plan.pipeline == VideoPipelineMode.RAW_ISP
     private var active: LutAsset? = null
     var gradeVerified = false
         private set
@@ -86,13 +92,17 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
             sampler(1, GL_TEXTURE_2D, "shading")
             sampler(0, GL_TEXTURE_2D, "rawInput", GL_NEAREST)
             glTexStorage2D(GL_TEXTURE_2D, 1, GL_R16UI, input.width, input.height)
-            glGenBuffers(1, unpack, 0)
+            if (glGetString(GL_RENDERER).orEmpty().contains("OpenGL ES Translator", ignoreCase = true)) {
+                glGenBuffers(1, unpack, 0)
+                check(unpack[0] != 0) { "No RAW upload buffer" }
+            }
+            glUniform1i(loc("photoPreview"), if (plan.photoRawSize != null) 1 else 0)
         } else {
             sampler(0, GL_TEXTURE_EXTERNAL_OES, "cameraInput")
             glUniform1i(loc("hlgInput"), if (plan.option?.hlgInput == true) 1 else 0)
         }
         health("setup")
-        Log.i(VERIFY, "Framing pipeline=${plan.option?.pipeline} $crop holder=${plan.preview.size}")
+        Log.i(VERIFY, "Framing pipeline=${plan.pipeline} $crop holder=${plan.preview.size}")
     }
 
     private fun health(op: String) {
@@ -149,8 +159,8 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
     }
 
     private fun matrix(name: String, rows: FloatArray) {
-        val columns = FloatArray(9) { rows[it / 3 + (it % 3) * 3] }
-        glUniformMatrix3fv(loc(name), 1, false, columns, 0)
+        for (i in matrixColumns.indices) matrixColumns[i] = rows[i / 3 + (i % 3) * 3]
+        glUniformMatrix3fv(loc(name), 1, false, matrixColumns, 0)
     }
 
     fun upload(frame: BayerFrame) {
@@ -159,36 +169,56 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
         glPixelStorei(GL_UNPACK_ALIGNMENT, 2)
         val stride = frame.rowStrideBytes
         require(stride % 2 == 0 && stride >= input.width * 2)
-        // Keep all 16 bits in the integer texture and release camera storage after the
-        // copy, even if the driver defers consuming the upload until the next draw.
-        val bytes = (input.height - 1) * stride + input.width * 2
+        // Keep the texture in sensor coordinates for CFA parity and lens shading.
+        // The filter needs two sites beyond the fractional crop on each side.
+        val x = (crop.left.toInt() - 2).coerceAtLeast(0)
+        val y = (crop.top.toInt() - 2).coerceAtLeast(0)
+        val width = input.width - 2 * x
+        val height = input.height - 2 * y
+        val bytes = (height - 1) * stride + width * 2
         val plane = frame.plane.duplicate()
-        require(bytes > 0 && plane.remaining() >= bytes)
+        val offset = y * stride + x * 2
+        require(plane.isDirect && bytes > 0 && plane.remaining() >= offset + bytes)
+        plane.position(plane.position() + offset)
         plane.limit(plane.position() + bytes)
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack[0])
-        glBufferData(GL_PIXEL_UNPACK_BUFFER, bytes, null, GL_STREAM_DRAW)
-        val dest = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0, bytes,
-            GL_MAP_WRITE_BIT or GL_MAP_INVALIDATE_BUFFER_BIT) as? ByteBuffer ?: error("RAW buffer unavailable")
-        dest.put(plane)
-        check(glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) { "RAW upload buffer invalidated" }
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, stride / 2)
-        // With an unpack buffer bound the null GL pointer denotes byte offset zero.
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, input.width, input.height, GL_RED_INTEGER, GL_UNSIGNED_SHORT, null)
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        val client = unpack[0] == 0
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, if (stride == width * 2) 0 else stride / 2)
+        try {
+            if (!client) {
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack[0])
+                glBufferData(GL_PIXEL_UNPACK_BUFFER, bytes, plane, GL_STREAM_DRAW)
+            }
+            // With an unpack buffer bound a null pointer is offset zero.
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RED_INTEGER, GL_UNSIGNED_SHORT,
+                if (client) plane else null)
+        } finally {
+            if (!client) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+        }
         if (firstTransform) {
-            glFinish()
             health("RAW plane upload")
-            Log.i(VERIFY, "RAW plane submitted bytes=$bytes")
+            Log.i(VERIFY, "RAW plane submitted bytes=$bytes client=$client rect=[$x,$y,$width,$height]")
         }
         glActiveTexture(GL_TEXTURE1)
         val dims = frame.shadingSize
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, dims?.width ?: 1, dims?.height ?: 1, 0,
-            GL_RGBA, GL_FLOAT, floats(frame.shading ?: unity))
+        val grid = dims ?: Dimensions(1, 1)
+        val gains = frame.shading ?: unity
+        // BayerDecoder owns a fresh, immutable gain array for each result.
+        if (grid != shadingStorage || !gains.contentEquals(previousShading)) {
+            val data = floats(gains)
+            if (grid != shadingStorage) {
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, grid.width, grid.height, 0, GL_RGBA, GL_FLOAT, data)
+                shadingStorage = grid
+            } else {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, grid.width, grid.height, GL_RGBA, GL_FLOAT, data)
+            }
+            previousShading = gains
+        }
         glUniform4fv(loc("black"), 1, frame.black, 0)
         glUniform4fv(loc("gains"), 1, frame.gains, 0)
         glUniform1f(loc("white"), frame.white)
+        glUniform1f(loc("postRawGain"), frame.postRawGain)
         val red = frame.cfa.name.indexOf('R')
         glUniform2i(loc("redSite"), red % 2, red / 2)
         matrix("cameraToLinear", frame.matrix)
@@ -258,8 +288,13 @@ internal class GradeProgram(private val plan: RenderPlan, assets: AssetManager) 
         glUniform1i(loc("turns"), if (encode) encodeTransform.turns else previewTurns)
         glUniform1i(loc("mirror"), if (if (encode) encodeTransform.mirrorX else front) 1 else 0)
         glUniform1i(loc("mirrorY"), if (encode && encodeTransform.mirrorY) 1 else 0)
-        // OES already has the crop in its texture matrix.
-        glUniform2f(loc("crop"), if (raw) crop.uvX else 1f, if (raw) crop.uvY else 1f)
+        // A downsampled view can use one Bayer cell while the encoder keeps full Malvar interpolation.
+        if (raw) glUniform1i(loc("cellPreview"), if (!encode && plan.option != null &&
+            crop.width >= size.width * 2f * videoZoom && crop.height >= size.height * 2f * videoZoom) 1 else 0)
+        // OES carries the aspect fit in its producer matrix. Both windows and P010 use
+        // the exact same centered crop, before rotation and without moving Bayer sites.
+        glUniform2f(loc("crop"), (if (raw) crop.uvX else 1f) / videoZoom,
+            (if (raw) crop.uvY else 1f) / videoZoom)
         applyGrade(profile)
         if (compare && bake) compareLut()
         glViewport(0, 0, size.width, size.height)

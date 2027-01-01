@@ -1,13 +1,11 @@
 package dev.iris.viewfinder
 
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,9 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,11 +51,11 @@ private fun Boolean?.lockState() = when (this) {
 
 internal fun CaptureTelemetry.readout(step: Float?, compact: Boolean = false): String {
     val exposure = "ISO ${iso ?: "—"}  ·  ${exposureTimeNs?.shutter() ?: "—"}  ·  EV ${evSteps?.ev(step) ?: "—"}"
-    if (compact) return "$exposure\nFocus ${focusDistance?.short() ?: "—"}  ·  WB ${awbMode ?: "—"}\n" +
+    if (compact) return "$exposure\nFocus ${focusDistance?.focusDistanceLabel() ?: "—"}  ·  WB ${awbMode ?: "—"}\n" +
         "AE lock ${aeLocked.lockState()}  ·  AF lock ${afLocked.lockState()}"
     val rggb = gains?.run { "${red.short()} ${greenEven.short()} ${greenOdd.short()} ${blue.short()}" }
     return "$exposure\n" +
-        "Focus ${focusDistance?.short() ?: "—"}  ·  AF ${afState ?: "—"}\n" +
+        "Focus ${focusDistance?.focusDistanceLabel() ?: "—"}  ·  AF ${afState ?: "—"}\n" +
         "WB ${awbMode ?: "—"}  ·  RGGB ${rggb ?: "—"}\n" +
         "AE lock ${aeLocked.lockState()}  ·  AF lock ${afLocked.lockState()}"
 }
@@ -88,56 +83,78 @@ internal fun ManualStrip(
     }
     val ae = lens.supportsAeLock && !controls.manualExposure
     val af = lens.supportsAfLock && controls.focusDistance == null
-    if (tabs.isEmpty() && !ae && !af) return
+    val hasLock = lens.supportsAeLock || lens.supportsAfLock
+    if (tabs.isEmpty() && !hasLock) return Spacer(Modifier.height(62.dp))
     val active = selected?.takeIf { it in tabs && (it != Tab.EV || !controls.manualExposure) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pointerInput(Unit) { detectTapGestures { } },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (active != null) {
-            Adjustment(active, lens, controls, capture, gpuAvailable, peakingActive, send)
-        }
+    val strip: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .selectableGroup()
+                .height(62.dp).selectableGroup()
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IrisSegmentedTrack {
+            IrisSegmentedTrack(Modifier.fillMaxWidth(), fill = ScrimHud) {
                 for (tab in tabs) {
-                    val label = if (tab == Tab.SS) shutterTab(controls.exposureTimeNs, capture?.exposureTimeNs) else tab.name
-                    val accent = when (tab) {
-                        Tab.ISO, Tab.EV -> IrisPalette.Amber
-                        Tab.WB -> IrisPalette.Violet
-                        Tab.SS, Tab.MF -> IrisPalette.Cyan
+                    val purpose = when (tab) {
+                        Tab.ISO -> "ISO sensitivity"
+                        Tab.SS -> "Shutter speed"
+                        Tab.MF -> "Manual focus"
+                        Tab.WB -> "White balance"
+                        Tab.EV -> "Exposure compensation"
+                    }
+                    val manual = when (tab) {
+                        Tab.ISO -> controls.iso != null
+                        Tab.SS -> controls.exposureTimeNs != null
+                        Tab.MF -> controls.focusDistance != null
+                        Tab.WB -> controls.whiteBalance != null
+                        Tab.EV -> controls.evSteps != 0
                     }
                     IrisSegmentItem(
-                        label = label,
+                        label = tab.name,
+                        description = purpose,
+                        stateLabel = if (tab == Tab.SS) shutterTab(controls.exposureTimeNs, capture?.exposureTimeNs) else null,
+                        modifier = Modifier.weight(1f),
                         selected = tab == active,
                         enabled = tab != Tab.EV || !controls.manualExposure,
                         minWidthDp = 46,
                         compact = true,
-                        accent = accent,
+                        manual = manual,
                     ) { select(tab) }
                 }
-                if (ae || af) {
+                if (hasLock) {
                     val locked = (ae && controls.aeLocked) || (af && controls.afLocked)
-                    val modes = if (ae && af) "AE/AF" else if (ae) "AE" else "AF"
+                    val isLockAvailable = ae || af
+                    val modes = when {
+                        ae && af -> "AE/AF"
+                        ae -> "AE"
+                        af -> "AF"
+                        lens.supportsAeLock && lens.supportsAfLock -> "AE/AF"
+                        lens.supportsAeLock -> "AE"
+                        else -> "AF"
+                    }
                     IrisSegmentItem(
-                        label = if (locked) "$modes LCK" else "LOCK",
+                        label = if (modes == "AE/AF") "LCK" else modes,
+                        enabled = isLockAvailable,
+                        description = "$modes lock",
+                        stateLabel = when {
+                            !isLockAvailable -> "Unavailable in manual mode"
+                            locked -> "Locked"
+                            else -> "Unlocked"
+                        },
+                        modifier = Modifier.weight(1f),
                         icon = if (locked) IrisIcons.FocusLock else IrisIcons.FocusUnlock,
                         selected = locked,
                         compact = true,
-                        accent = IrisPalette.Amber,
+                        accent = AccentManual,
                     ) { send(CameraIntent.SetLocks(ae && !locked, af && !locked)) }
                 }
             }
         }
+    }
+    if (active == null) strip() else {
+        Adjustment(active, lens, controls, capture, gpuAvailable, peakingActive, send, strip)
     }
 }
 
@@ -156,13 +173,11 @@ internal fun Long.shutterLabel(): String {
 }
 
 private fun Float.focusDistanceLabel(): String {
-    if (this <= 0.001f) return "∞"
-    val meters = 1f / this
-    return when {
-        meters >= 5f -> "${meters.roundToInt()}m"
-        meters >= 1f -> "${((meters * 10).roundToInt() / 10f).short()}m"
-        else -> "${((meters * 100).roundToInt() / 100f).short()}m"
-    }
+    if (!isFinite() || this < 0f) return "—"
+    if (this == 0f) return "∞"
+    // Three significant figures keep adjacent close-focus detents distinct.
+    return BigDecimal.valueOf(1.0 / this).round(java.math.MathContext(3, java.math.RoundingMode.HALF_UP))
+        .stripTrailingZeros().toPlainString() + "m"
 }
 
 @Composable
@@ -174,52 +189,17 @@ private fun Adjustment(
     gpuAvailable: Boolean,
     peakingActive: Boolean,
     send: (CameraIntent) -> Unit,
+    strip: @Composable () -> Unit,
 ) {
     val ticks = lens.detents
-    // Dual concentric ISO / Shutter wheel when tapping ISO or SS
-    if (tab == Tab.ISO || tab == Tab.SS) {
-        val isoStops = ticks.iso
-        val shutterStops = ticks.shutterNs
-        val isoValue = c.iso ?: actual?.iso ?: isoStops.firstOrNull() ?: 100
-        val isoIdx = if (isoStops.isEmpty()) 0 else isoStops.indices.minBy { abs(isoStops[it] - isoValue) }
-        val shutValue = c.exposureTimeNs ?: actual?.exposureTimeNs ?: shutterStops.firstOrNull() ?: 16_666_667L
-        val shutIdx = if (shutterStops.isEmpty()) 0 else shutterStops.indices.minBy { abs(shutterStops[it] - shutValue) }
-        val isoDisp = when {
-            c.manualExposure && c.iso == null -> "HELD"
-            c.iso == null -> "AUTO"
-            else -> c.iso.toString()
-        }
-        val shutDisp = when {
-            c.manualExposure && c.exposureTimeNs == null -> "HELD"
-            c.exposureTimeNs == null -> "AUTO"
-            else -> c.exposureTimeNs!!.shutterLabel()
-        }
-        DualExposureWheel(
-            isoStops = isoStops,
-            isoIndex = isoIdx,
-            shutterStops = shutterStops,
-            shutterIndex = shutIdx,
-            isoLabel = isoDisp,
-            shutterLabel = shutDisp,
-            formatIso = { it.toString() },
-            formatShutter = { it.shutterLabel() },
-            onIsoSelect = { send(CameraIntent.SetIso(it)) },
-            onShutterSelect = { send(CameraIntent.SetShutter(it)) },
-            onResetClick = {
-                send(CameraIntent.SetIso(null))
-                send(CameraIntent.SetShutter(null))
-            },
-        )
-        return
-    }
-
     var tint by remember(lens.key, tab) { mutableStateOf(false) }
     var tempPeaking by remember(lens.key, tab) { mutableStateOf(false) }
     val name = when (tab) {
         Tab.MF -> "Manual focus"
         Tab.WB -> if (tint) "Tint" else "White balance"
         Tab.EV -> "Exposure compensation"
-        else -> tab.name
+        Tab.ISO -> "ISO sensitivity"
+        Tab.SS -> "Shutter speed"
     }
     val stops: List<Number>
     val requested: Number?
@@ -227,13 +207,22 @@ private fun Adjustment(
     val reset: CameraIntent.Control
     val change: (Number) -> CameraIntent.Control
     val format: (Number) -> String
-    val accent: Color
+    val accent = AccentPrimary
     when (tab) {
+        Tab.ISO -> {
+            stops = ticks.iso; requested = c.iso; measured = actual?.iso
+            reset = CameraIntent.SetIso(null); change = { CameraIntent.SetIso(it.toInt()) }
+            format = { it.toString() }
+        }
+        Tab.SS -> {
+            stops = ticks.shutterNs; requested = c.exposureTimeNs; measured = actual?.exposureTimeNs
+            reset = CameraIntent.SetShutter(null); change = { CameraIntent.SetShutter(it.toLong()) }
+            format = { it.toLong().shutterLabel() }
+        }
         Tab.MF -> {
             stops = ticks.focus; requested = c.focusDistance; measured = actual?.focusDistance?.takeIf { it.isFinite() }
             reset = CameraIntent.SetFocus(null); change = { CameraIntent.SetFocus(it.toFloat()) }
             format = { it.toFloat().focusDistanceLabel() }
-            accent = IrisPalette.Cyan
         }
         Tab.WB -> {
             val wb = c.whiteBalance ?: WhiteBalance(5500.coerceIn(ticks.kelvin.first(), ticks.kelvin.last()))
@@ -246,38 +235,29 @@ private fun Adjustment(
                 CameraIntent.SetWhiteBalance(next)
             }
             format = { if (tint) it.toString() else "${it}K" }
-            accent = if (tint) IrisPalette.Violet else IrisPalette.Amber
         }
         Tab.EV -> {
             stops = ticks.ev; requested = c.evSteps; measured = null
             reset = CameraIntent.SetEv(0); change = { CameraIntent.SetEv(it.toInt()) }
             format = { it.toInt().ev(lens.aeCompensationStep) }
-            accent = IrisPalette.Amber
         }
-        else -> return
     }
     if (stops.isEmpty()) return
-    val labels = remember(lens, tab, tint) {
-        val nominal = stops.map(format)
-        nominal.mapIndexed { i, label ->
-            when {
-                label != nominal.getOrNull(i - 1) && label != nominal.getOrNull(i + 1) -> label
-                tab == Tab.MF -> "${BigDecimal.valueOf(stops[i].toFloat().toDouble()).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()}D"
-                else -> label
-            }
-        }
-    }
+    val labels = remember(lens, tab, tint) { stops.map(format) }
     val value = requested ?: measured ?: stops.first()
     val index = stops.indices.minBy { abs(stops[it].toDouble() - value.toDouble()) }
+    val exposure = tab == Tab.ISO || tab == Tab.SS
+    val held = exposure && c.manualExposure && requested == null
     val display = when {
+        exposure && requested == null -> listOfNotNull(if (held) "HELD" else "AUTO", measured?.let(format)).joinToString(" ")
         tab == Tab.EV -> if (c.evSteps == 0) "0 EV" else "${format(requested ?: 0)} EV"
         requested == null -> "AUTO"
         requested == stops[index] -> labels[index]
         else -> format(requested)
     }
-    val isAuto = requested == null || (tab == Tab.EV && c.evSteps == 0)
+    val isAuto = (requested == null && !held) || (tab == Tab.EV && c.evSteps == 0)
 
-    Column(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    IrisDockedTray(manual = true) {
         // Header strip with active value and reset/mode toggle
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
@@ -286,35 +266,35 @@ private fun Adjustment(
         ) {
             if (tab == Tab.WB && ticks.tint.isNotEmpty()) {
                 IrisSegmentedTrack {
-                    IrisSegmentItem("K", !tint, compact = true, minWidthDp = 36, accent = IrisPalette.Amber) { tint = false }
-                    IrisSegmentItem("TINT", tint, compact = true, minWidthDp = 44, accent = IrisPalette.Violet) { tint = true }
+                    IrisSegmentItem("K", !tint, compact = true, minWidthDp = 36, accent = AccentPrimary) { tint = false }
+                    IrisSegmentItem("TINT", tint, compact = true, minWidthDp = 44, accent = AccentPrimary) { tint = true }
                 }
             } else {
                 Text(
                     text = tab.name,
-                    style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.InkMuted, letterSpacing = 1.2.sp),
+                    modifier = Modifier.weight(0.9f),
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary, letterSpacing = 1.2.sp),
                 )
             }
             Text(
                 text = display,
                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    color = accent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                ),
+                style = DialReadout.copy(color = if (isAuto || held) TextPrimary else AccentManual,
+                    textAlign = TextAlign.Center),
             )
             IrisPillButton(
-                title = if (tab == Tab.EV) "ZERO" else "AUTO",
+                title = when {
+                    tab == Tab.EV -> "Reset EV to zero"
+                    else -> "Reset $name to Auto"
+                },
                 value = if (tab == Tab.EV) "ZERO" else "AUTO",
-                enabled = true,
+                enabled = !held,
                 highlight = isAuto,
                 accent = accent,
             ) { send(reset) }
         }
 
-        // WB Preset Icon Arch
+        // White balance presets
         if (tab == Tab.WB && !tint && ticks.kelvin.isNotEmpty()) {
             val minK = ticks.kelvin.first()
             val maxK = ticks.kelvin.last()
@@ -338,19 +318,13 @@ private fun Adjustment(
 
         val zeroIdx = if (tab == Tab.EV) stops.indexOfFirst { it.toInt() == 0 }.takeIf { it >= 0 } else null
         val wbGradient = if (tab == Tab.WB) {
-            if (tint) listOf(Color(0xFF39D98A), Color(0xFF282D38), Color(0xFFD96BD9))
-            else listOf(Color(0xFF60A5FA), Color(0xFFF1F5F9), Color(0xFFFFB84D))
+            if (tint) listOf(SpectrumGreen, Surface3, SpectrumMagenta)
+            else listOf(SpectrumCool, TextPrimary, SpectrumWarm)
         } else null
 
         val centerBadge: @Composable () -> Unit = {
             when (tab) {
-                Tab.EV -> SquircleHudButton(
-                    icon = IrisIcons.EvBadge,
-                    description = "Reset EV to zero",
-                    active = c.evSteps != 0,
-                    accent = IrisPalette.Amber,
-                    size = 40.dp,
-                ) { send(CameraIntent.SetEv(0)) }
+                Tab.EV -> Text("EV", style = ChipLabel, color = if (isAuto) TextSecondary else AccentManual)
 
                 Tab.MF -> SquircleHudButton(
                     icon = if (c.afLocked) IrisIcons.FocusLock else IrisIcons.FocusUnlock,
@@ -361,7 +335,7 @@ private fun Adjustment(
                     },
                     active = c.afLocked || c.focusDistance != null,
                     enabled = lens.supportsAfLock || c.focusDistance != null,
-                    accent = IrisPalette.Amber,
+                    accent = AccentManual,
                     size = 40.dp,
                 ) {
                     if (c.focusDistance != null) {
@@ -374,12 +348,21 @@ private fun Adjustment(
                 Tab.WB -> Text(
                     text = if (tint) "TINT" else "WB",
                     style = MaterialTheme.typography.labelLarge.copy(
-                        color = if (c.whiteBalance != null) accent else IrisPalette.InkMuted,
+                        color = if (c.whiteBalance != null) accent else TextSecondary,
                         letterSpacing = 1.6.sp,
                     ),
                 )
 
-                else -> {}
+                Tab.ISO, Tab.SS -> SquircleHudButton(
+                    icon = IrisIcons.ShutterDial,
+                    description = "Reset ISO and shutter to Auto",
+                    active = c.manualExposure,
+                    size = 44.dp,
+                    accent = accent,
+                ) {
+                    send(CameraIntent.SetIso(null))
+                    send(CameraIntent.SetShutter(null))
+                }
             }
         }
 
@@ -389,11 +372,13 @@ private fun Adjustment(
             index = index,
             description = display,
             accent = accent,
-            majorCount = if (tab == Tab.EV) 5 else 5,
+            majorCount = if (tab == Tab.SS) 3 else 5,
             zeroIndex = zeroIdx,
-            filledTrack = tab == Tab.MF,
+            filledTrack = tab == Tab.MF || exposure,
             trackGradient = wbGradient,
             centerBadge = centerBadge,
+            strip = strip,
+            kelvin = if (tab == Tab.WB && !tint) c.whiteBalance?.kelvin else null,
             onDragActive = if (tab == Tab.MF && gpuAvailable) { active ->
                 if (active && !peakingActive) {
                     tempPeaking = true

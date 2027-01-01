@@ -60,7 +60,19 @@ class CameraSessionController(
     )
     private val media = gallery?.let { GalleryBridge(scope, engine.state, it) { msg -> Log.i(VERIFY, msg) } }
     private val store = SettingsStore(context.applicationContext.filesDir)
-    private val preferences = MutableStateFlow(runCatching { store.load() }.onFailure {
+    private val preferences = MutableStateFlow(runCatching {
+        val settings = store.load()
+        // Earlier builds applied the preferred input in Compose after the first stream opened.
+        val legacy = context.applicationContext.getSharedPreferences("viewfinder_audio", Context.MODE_PRIVATE)
+        val name = legacy.all["preferred_input"] as? String
+        if (name.isNullOrBlank()) settings else {
+            val migrated = settings.copy(preferredAudioInput = settings.preferredAudioInput ?: name)
+            runCatching { store.save(migrated) }
+                .onSuccess { legacy.edit().remove("preferred_input").apply() }
+                .onFailure { Log.w(VERIFY, "Audio preference migration deferred", it) }
+            migrated
+        }
+    }.onFailure {
         Log.e(VERIFY, "Settings read failed", it)
     }.getOrDefault(AppSettings()))
     private val expanded = MutableStateFlow(preferences.value.expanded)
@@ -164,6 +176,11 @@ internal class ManualRequests(
         else device.createCaptureRequest(template)
 
     private var latest: CaptureTelemetry? = null
+    private val daylight = lens.manual.daylightGains
+    private var autoGains: RggbGains? = null
+    private var manualWb = false
+    private var referenceFrames = 0
+    private var autoSettled = false
     private var transform: ColorSpaceTransform? = null
     private var seededIso: Int? = null
     private var seededTime: Long? = null
@@ -171,12 +188,24 @@ internal class ManualRequests(
     private var previewIntervalNs: Long? = null
 
     @Synchronized
-    fun observe(result: CaptureResult, telemetry: CaptureTelemetry) {
+    fun observe(result: CaptureResult, telemetry: CaptureTelemetry, routeConfirmed: Boolean) {
         latest = telemetry
         if (result[CaptureResult.CONTROL_AE_MODE] == CaptureResult.CONTROL_AE_MODE_ON) {
             previewIntervalNs = result[CaptureResult.SENSOR_FRAME_DURATION]
         }
-        if (result[CaptureResult.CONTROL_AWB_MODE] != CaptureResult.CONTROL_AWB_MODE_AUTO) return
+        // Freeze gains and matrix across a dial drag, including late AUTO results.
+        if (manualWb) return
+        if (referenceFrames < 12) referenceFrames++
+        if (!routeConfirmed || result[CaptureResult.CONTROL_AWB_MODE] != CaptureResult.CONTROL_AWB_MODE_AUTO) return
+        telemetry.gains?.let { g ->
+            if (g.red in 0.01f..64f && g.blue in 0.01f..64f && g.greenEven in 0.01f..64f &&
+                g.greenOdd in 0.01f..64f) {
+                val state = result[CaptureResult.CONTROL_AWB_STATE]
+                autoSettled = state == CaptureResult.CONTROL_AWB_STATE_CONVERGED ||
+                    state == CaptureResult.CONTROL_AWB_STATE_LOCKED
+                autoGains = g
+            }
+        }
         val matrix = result[CaptureResult.COLOR_CORRECTION_TRANSFORM] ?: return
         if (matrix == transform) return
         // Reject broken HAL metadata (undefined rationals or a completely black output channel).
@@ -201,6 +230,16 @@ internal class ManualRequests(
     /** Only still requests supply the configured stream timing floor. */
     @Synchronized
     fun apply(builder: CaptureRequest.Builder, controls: ManualControls, stillMinNs: Long? = null): Boolean = with(builder) {
+        val requestedWb = controls.whiteBalance?.takeIf { lens.supportsManualWb }
+        val nativeCct = Build.VERSION.SDK_INT >= 36 && lens.manual.colorTemperatureRange != null
+        // New streams retry after Auto frames. Bound startup even on HALs that omit
+        // AWB state or gains, so a pending WB cannot indefinitely hold exposure or focus.
+        if (requestedWb != null && !nativeCct && lens.manual.supportsAutoWb &&
+            !autoSettled && referenceFrames < 12) return false
+        val reference = autoGains ?: daylight
+        val wb = requestedWb?.takeIf { nativeCct || reference != null }
+        if (requestedWb != null && wb == null) Log.w(VERIFY,
+            "Manual WB key=" + lens.key + " unavailable, no valid gain reference, keeping Auto")
         if (controls.manualExposure) {
             // Freeze the measured companion for the entire dial drag, including unrelated edits.
             val pair = resolveExposure(controls) ?: return false
@@ -261,8 +300,16 @@ internal class ManualRequests(
         }
         if (lens.supportsAfLock) set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
 
-        val wb = controls.whiteBalance
-        if (wb != null && lens.supportsManualWb) {
+        if (stillMinNs == null) {
+            if (manualWb && wb == null) {
+                referenceFrames = 0
+                autoSettled = false
+                autoGains = null
+                transform = null
+            }
+            manualWb = wb != null
+        }
+        if (wb != null) {
             set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             if (Build.VERSION.SDK_INT >= 36 && lens.manual.colorTemperatureRange != null) {
                 set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_CCT)
@@ -270,7 +317,11 @@ internal class ManualRequests(
                 set(CaptureRequest.COLOR_CORRECTION_COLOR_TINT, wb.tint)
             } else {
                 set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
-                set(CaptureRequest.COLOR_CORRECTION_GAINS, Manual3AMath.vector(wb))
+                val base = requireNotNull(reference)
+                val gains = Manual3AMath.vector(wb, base)
+                set(CaptureRequest.COLOR_CORRECTION_GAINS, gains)
+                Log.i(VERIFY, "Manual WB key=" + lens.key + " source=" + (if (autoGains != null) "AUTO" else "D55") +
+                    " reference=$base settled=$autoSettled frames=$referenceFrames requested=$wb gains=$gains")
                 set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, transform ?: identity)
             }
         } else if (lens.manual.supportsAutoWb) {
@@ -279,14 +330,14 @@ internal class ManualRequests(
 
         val tap = controls.meteringPoint
         if (sensor != null) {
-            // CONTROL_ZOOM_RATIO already defines post-zoom active-array coordinates. A second
-            // crop here would move the tap toward the center on optical zoom routes.
+            // HAL zoom already defines post-zoom coordinates. Undo only the additional
+            // video crop visible when the tap was made, even if zoom changes during AF.
             if (tap != null && !controls.manualExposure && !controls.aeLocked && lens.maxAeRegions > 0) {
-                Manual3AMath.metering(tap, preview, sensor, 1f)?.let { region ->
+                Manual3AMath.metering(tap, preview, sensor, tap.videoZoom)?.let { region ->
                     set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(region))
                 }
             }
-            focusPoint?.let { Manual3AMath.metering(it, preview, sensor, 1f) }?.let { region ->
+            focusPoint?.let { Manual3AMath.metering(it, preview, sensor, it.videoZoom) }?.let { region ->
                 set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region))
             }
         }
@@ -323,8 +374,16 @@ internal class CaptureBridge(val renderer: RenderEngine? = null) {
     @Volatile var looks = LookSettings()
     @Volatile var monitoring = MonitoringSettings()
     @Volatile var jpegQuality = 98
+    @Volatile var preferRawPreview = true
     lateinit var histogram: (HistogramData) -> Unit
     private var owner: StillSession? = null
+    // Only remember a confirmed DngCreator rejection for this controller lifetime.
+    // Other routes and non-DNG uses of the same RAW stream stay available.
+    private val rejectedDng = mutableSetOf<Pair<String, LensRoute>>()
+    @Synchronized fun canWriteDng(key: String, route: LensRoute) = (key to route) !in rejectedDng
+    @Synchronized fun rejectDng(key: String, route: LensRoute) {
+        rejectedDng.add(key to route)
+    }
     lateinit var publish: (CaptureStatus) -> Unit
 
     @Synchronized fun attach(session: StillSession, status: CaptureStatus) {
@@ -369,6 +428,7 @@ internal class StillSession(
     private val captures: CaptureBridge,
     raw: Boolean,
     jpeg: Boolean,
+    private val rawView: RawPhotoPreview? = null,
 ) : AutoCloseable {
     private val queue = Dispatchers.IO.limitedParallelism(1).asExecutor()
     private val timeout = Handler(Looper.getMainLooper())
@@ -389,6 +449,15 @@ internal class StillSession(
     private fun outputSize(mode: CaptureMode) =
         stills[if (mode == CaptureMode.CLEAN_JPEG) ImageFormat.JPEG else ImageFormat.RAW_SENSOR]?.size
     val outputs: List<OutputConfiguration> get() = stills.values.map { it.config }
+    val previewTarget: Surface get() = if (rawView == null) surface else
+        requireNotNull(stills.getValue(ImageFormat.RAW_SENSOR).config.surface)
+
+    fun previewResult(result: TotalCaptureResult) {
+        if (rawView == null || closed) return
+        val metadata = if (physicalId == null) result else result.physicalResult(route) ?: return
+        stills.getValue(ImageFormat.RAW_SENSOR).writer.preview(metadata)
+    }
+
     private var minFrameNs = runCatching {
         streams?.getOutputMinFrameDuration(SurfaceHolder::class.java, Size(preview.size.width, preview.size.height))
     }.getOrNull() ?: 0L
@@ -409,6 +478,7 @@ internal class StillSession(
     private var bracketRotation: Int? = null
     private var metering: BracketMetering? = null
     private var failures = 0
+    private var dngRejected = !captures.canWriteDng(lens.key, route)
     private val awaiting = mutableSetOf<Frame>()
 
     init {
@@ -416,7 +486,7 @@ internal class StillSession(
             if (sensorOrientation != null && raw && lens.rawSensorSupported &&
                 chars[CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES]?.contains(
                     CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true) {
-                RawSensorGeometry.select(chars)?.let { add(ImageFormat.RAW_SENSOR, it, 4) }
+                RawSensorGeometry.select(chars)?.let { add(ImageFormat.RAW_SENSOR, it, if (rawView == null) 4 else 6) }
             }
             if (sensorOrientation != null && jpeg && lens.jpegSupported) {
                 streams?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width.toLong() * it.height }
@@ -433,10 +503,21 @@ internal class StillSession(
         minFrameNs = maxOf(minFrameNs, duration)
         val reader = ImageReader.newInstance(size.width, size.height, format, capacity)
         try {
-            val config = OutputConfiguration(reader.surface).apply { physicalId?.let { setPhysicalCameraId(it) } }
+            val config = OutputConfiguration(reader.surface).apply {
+                physicalId?.let { setPhysicalCameraId(it) }
+                if (rawView != null && format == ImageFormat.RAW_SENSOR && Build.VERSION.SDK_INT >= 33) {
+                    setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_SENSOR)
+                }
+            }
             val writer = DngCaptureWriter(context, reader, chars, captures,
                 { saved -> queue.execute { finish(saved, null) } },
-                { reason -> queue.execute { finish(null, reason) } })
+                { reason -> queue.execute { finish(null, reason) } },
+                { reason -> queue.execute {
+                    captures.rejectDng(lens.key, route)
+                    dngRejected = true
+                    finish(null, reason)
+                } },
+                rawView.takeIf { format == ImageFormat.RAW_SENSOR })
             stills[format] = Output(config, writer, size)
             Log.i(VERIFY, "Still output camera=${route.cameraId} bound=$physicalId format=$format size=$size minNs=$duration")
         } catch (error: Exception) {
@@ -456,10 +537,11 @@ internal class StillSession(
         this.requests = requests
         this.controls = controls
         this.executor = executor
+        val dng = ImageFormat.RAW_SENSOR in stills && !dngRejected
         val modes = buildSet {
-            if (ImageFormat.RAW_SENSOR in stills) add(CaptureMode.RAW_DNG)
+            if (dng) add(CaptureMode.RAW_DNG)
             if (ImageFormat.JPEG in stills) add(CaptureMode.CLEAN_JPEG)
-            if (ImageFormat.RAW_SENSOR in stills) add(CaptureMode.RAW_BURST)
+            if (dng) add(CaptureMode.RAW_BURST)
         }
         if (modes.isNotEmpty() && rotation.canDetectOrientation()) rotation.enable()
         val preferred = captures.preferredCapture
@@ -467,7 +549,8 @@ internal class StillSession(
         val step = preferred.burstBracketEvStep.takeIf {
             CaptureMode.RAW_BURST in modes && it in BurstOptions.evSteps && BurstCoordinator.supported(controls.value, lens)
         } ?: 0f
-        status = CaptureStatus(mode = mode, availableModes = modes, outputSize = outputSize(mode),
+        status = CaptureStatus(mode = mode, availableModes = modes, outputSize = outputSize(mode).takeIf { mode in modes },
+            error = if (modes.isEmpty() && dngRejected) "DNG unavailable. Camera metadata is incomplete." else null,
             burstLimit = preferred.burstLimit.takeIf { it in BurstOptions.limits }, burstBracketEvStep = step)
         if (preferred.mode != mode || step != preferred.burstBracketEvStep) {
             Log.i(VERIFY, "Still route adapted key=${lens.key} mode=${preferred.mode}->$mode " +
@@ -512,8 +595,10 @@ internal class StillSession(
                 val burst = intent == CameraIntent.StartBurst
                 if (inFlight || burst != (status.mode == CaptureMode.RAW_BURST)) return
                 val base = controls.value
-                if (burst && status.burstBracketEvStep != 0f && !BurstCoordinator.supported(base, lens)) {
-                    update(status.copy(burstBracketEvStep = 0f))
+                BurstCoordinator.rejectUnsupportedBracket(status, base, lens)?.let { rejected ->
+                    Log.w(VERIFY, "Burst cancelled before capture: bracket unavailable key=${lens.key}")
+                    update(rejected)
+                    return
                 }
                 update(status.copy(inFlight = true, bursting = burst, burstFrameCount = 0, error = null))
                 queue.execute { begin(base, burst) }
@@ -551,7 +636,20 @@ internal class StillSession(
                 val offset = if (bracketBase == null) null else status.burstBracketSequence.let {
                     it[status.burstFrameCount % it.size]
                 }
-                val shot = if (offset == null) latest else BurstCoordinator.bracket(latest, offset, lens)
+                // For an automatic bracket, let AE expose the base. Derive the other
+                // frames from that actual still, avoiding post-RAW boost and AE compensation limits.
+                val reference = bracketReference
+                val seed = if (offset != null && offset != 0f && !latest.manualExposure &&
+                    lens.supportsManualExposure && reference != null) {
+                    latest.copy(iso = reference.iso.coerceIn(requireNotNull(lens.isoRange)),
+                        exposureTimeNs = reference.exposureTimeNs.coerceIn(requireNotNull(lens.exposureTimeRangeNs)),
+                        aeLocked = false, evSteps = 0)
+                } else latest
+                val shot = if (offset == null) latest else BurstCoordinator.bracket(seed, offset, lens)
+                if (seed !== latest) {
+                    Log.i(VERIFY, "AEB measured base=$reference requestedEvOffset=$offset " +
+                        "targetIso=" + shot.iso + " targetExposureNs=" + shot.exposureTimeNs)
+                }
                 if (offset != null && !shot.manualExposure) {
                     val meter = BracketMetering(shot, offset)
                     metering = meter
@@ -568,8 +666,8 @@ internal class StillSession(
         }
     }
 
-    /** A single compensated still may use the previous preview's AE solution. Let the
-     * sensor adjust first, without allocating RAW buffers for the metering frames. */
+    /** A compensated still may use the previous AE solution. Let the sensor settle
+     * first. Metering frames follow the preview path and never enter the disk queue. */
     private inner class BracketMetering(val shot: ManualControls, val offset: Float) :
         CameraCaptureSession.CaptureCallback(), Runnable {
         private var frames = 0
@@ -577,7 +675,8 @@ internal class StillSession(
 
         fun start() {
             val request = requests.builder(session.device, CameraDevice.TEMPLATE_PREVIEW, shot).apply {
-                addTarget(surface)
+                addTarget(previewTarget)
+                rawView?.configure(this)
                 if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
                     set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
                 }
@@ -590,6 +689,7 @@ internal class StillSession(
 
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest,
                                         result: TotalCaptureResult) = queue.execute {
+            previewResult(result)
             if (metering !== this || closed) return@execute
             frames++
             val ae = result[CaptureResult.CONTROL_AE_STATE]
@@ -674,7 +774,7 @@ internal class StillSession(
         val degrees = if (evOffset == null) orientation() else checkNotNull(bracketRotation)
         val builder = requests.builder(session.device, CameraDevice.TEMPLATE_STILL_CAPTURE, next).apply {
             addTarget(output.config.surface!!)
-            addTarget(surface)
+            if (rawView == null) addTarget(surface)
             if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
                 set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
             }
@@ -816,8 +916,20 @@ internal class StillSession(
             next = next.copy(bursting = false, error = error)
         }
         val more = BurstCoordinator.needsMore(next) && !closed
-        update(next.copy(inFlight = more || outstanding > 0, bursting = more))
+        // Drain any already submitted burst frames before changing the format.
+        // Never relabel the failed shot as a JPEG or silently take another picture.
         if (burst && !more && outstanding == 0) logBurstSummary(next)
+        if (dngRejected && next.mode != CaptureMode.CLEAN_JPEG && outstanding == 0) {
+            val jpeg = ImageFormat.JPEG in stills
+            val modes = if (jpeg) setOf(CaptureMode.CLEAN_JPEG) else emptySet()
+            val message = "DNG unavailable. Camera metadata is incomplete." +
+                if (jpeg) " JPEG selected for the next shot." else ""
+            next = next.copy(mode = if (jpeg) CaptureMode.CLEAN_JPEG else CaptureMode.RAW_DNG,
+                availableModes = modes, outputSize = outputSize(CaptureMode.CLEAN_JPEG),
+                burstBracketEvStep = 0f, error = message)
+            Log.w(VERIFY, "DNG disabled key=" + lens.key + " bound=$physicalId modes=$modes")
+        }
+        update(next.copy(inFlight = more || outstanding > 0, bursting = more))
         if (more) pump()
     }
 

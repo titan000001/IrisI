@@ -88,6 +88,8 @@ internal class VideoRecorder(
                 surface, preview, context.previewRotationDegrees(), option, input,
                 monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks },
                 cleanTimestampOffsetNs = if (Build.VERSION.SDK_INT < 33) offsetNs else 0L,
+                monotonicSource = realtime || (Build.VERSION.SDK_INT >= 33 && option.pipeline == VideoPipelineMode.CLEAN_GPU),
+                videoZoom = { nowNs -> session.zoom.sample(nowNs) },
                 onStats = { gpu ->
                     val ready = gpu.matchesOutput(option)
                     if (ready) lastPreviewNs.set(System.nanoTime())
@@ -277,6 +279,7 @@ internal class VideoRecorder(
                         if (!tracks.done) delay(4)
                     }
                     check(tracks.started) { "No muxable samples" }
+                    Log.i(VERIFY, "Encoder summary file=$filename ${tracks.summary()}")
                     tracks.endVideo(option.fps)
                     muxer.stop()
                 }
@@ -382,7 +385,7 @@ internal class VideoRecorder(
                         }
                         producer.confirmation
                     } ?: error("Physical lens unconfirmed")
-                    session.activate(lens, option)
+                    session.confirmLens(old.lens.key, lens, option)
                     publish(confirmed)
                     val recovered = lens.key == old.lens.key
                     session.settle(if (recovered) "Lens unavailable · previous lens restored" else null)
@@ -465,8 +468,9 @@ internal class VideoRecorder(
                     b.set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
                 }
                 if (!manual.apply(b, value)) return null
-                if (!value.manualExposure) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                    Range(option.aeRange.first, option.aeRange.last))
+                // The FPS range can be a session parameter. Keep it stable across
+                // AE transitions; AE_OFF uses the explicit sensor frame duration.
+                b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(option.aeRange.first, option.aeRange.last))
                 edge?.let { b.set(CaptureRequest.EDGE_MODE, it) }
                 noise?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
                 if (shading) b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
@@ -502,7 +506,7 @@ internal class VideoRecorder(
                 lastFrame = System.nanoTime()
                 val child = result.physicalResult(route)
                 val frame = result.telemetry(device.id, route, map, child)
-                manual.observe(child ?: result, frame.capture)
+                manual.observe(child ?: result, frame.capture, frame.confirms(lens, route))
                 if (frame.confirms(lens, route)) {
                     confirmation = frame
                     mismatchSince = 0L
@@ -570,15 +574,17 @@ private class Tracks(
     video: MediaCodec, audio: MediaCodec, private val muxer: MediaMuxer,
     private val report: (MediaFormat, MediaFormat) -> Unit,
 ) {
-    private class Track(val codec: MediaCodec) {
+    private class Track(val name: String, val codec: MediaCodec) {
         var format: MediaFormat? = null
         var index = -1
         var eos = false
+        var bytes = 0L
+        val timing = TrackTiming()
         val info = MediaCodec.BufferInfo()
     }
     private data class Packet(val track: Track, val buffer: ByteBuffer, val info: MediaCodec.BufferInfo)
-    private val image = Track(video)
-    private val sound = Track(audio)
+    private val image = Track("video", video)
+    private val sound = Track("audio", audio)
     private val pending = ArrayList<Packet>()
     private var pendingBytes = 0
     private var baseUs: Long? = null
@@ -641,14 +647,27 @@ private class Tracks(
     }
 
     private fun write(track: Track, bytes: ByteBuffer, info: MediaCodec.BufferInfo) {
-        info.presentationTimeUs -= checkNotNull(baseUs)
-        if (info.presentationTimeUs < 0) return
+        val ptsUs = info.presentationTimeUs - checkNotNull(baseUs)
+        if (!track.timing.accept(ptsUs)) {
+            val dropped = track.timing.regressions + track.timing.droppedNegative
+            if (dropped <= 3 || dropped % 30 == 0L) {
+                Log.w(VERIFY, "Drop non-monotonic ${track.name} sample ptsUs=$ptsUs " +
+                    "lastUs=${track.timing.lastUs} regressions=${track.timing.regressions} " +
+                    "negative=${track.timing.droppedNegative}")
+            }
+            return
+        }
+        info.presentationTimeUs = ptsUs
         if (track === image) {
-            lastVideoUs = maxOf(lastVideoUs, info.presentationTimeUs)
+            lastVideoUs = ptsUs
             info.flags = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
         }
         muxer.writeSampleData(track.index, bytes, info)
+        track.bytes += info.size
     }
+
+    fun summary(): String = "video(${image.timing.summary()} bytes=${image.bytes}) " +
+        "audio(${sound.timing.summary()} bytes=${sound.bytes}) pendingBytes=$pendingBytes"
 
     fun endVideo(fps: Int) {
         check(done && lastVideoUs >= 0)

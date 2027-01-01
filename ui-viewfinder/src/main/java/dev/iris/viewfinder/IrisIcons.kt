@@ -49,6 +49,15 @@ internal object IrisIcons {
         )
     }
 
+    val Sensitivity = icon("Sensitivity") {
+        stroke {
+            moveTo(3f, 19f); lineTo(3f, 16f)
+            moveTo(9f, 19f); lineTo(9f, 12f)
+            moveTo(15f, 19f); lineTo(15f, 8f)
+            moveTo(21f, 19f); lineTo(21f, 4f)
+        }
+    }
+
     /** Torch beam cone ON */
     val TorchOn: ImageVector by lazy {
         icon("IrisTorchOn") {
@@ -215,7 +224,7 @@ internal object IrisIcons {
                 moveTo(8.5f, 20f); lineTo(6f, 20f); quadTo(4f, 20f, 4f, 18f); lineTo(4f, 15.5f)
             }
             filled {
-                // Center glowing four-point sparkle
+
                 moveTo(12f, 7f)
                 quadTo(12.8f, 11.2f, 17f, 12f)
                 quadTo(12.8f, 12.8f, 12f, 17f)
@@ -245,7 +254,7 @@ internal object IrisIcons {
         }
     }
 
-    /** Tactical AE/AF Lock inside glowing corner brackets */
+    /** AE/AF lock inside corner brackets */
     val FocusLock: ImageVector by lazy {
         icon("IrisFocusLock") {
             stroke(1.9f) {

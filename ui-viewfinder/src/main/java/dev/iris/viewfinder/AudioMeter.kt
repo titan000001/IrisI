@@ -25,8 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.iris.camera.AudioLevel
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private fun Float.dbLabel() = if (isFinite()) roundToInt().toString() else "−∞"
 private fun Float.fraction() = if (isFinite()) (1f + this / 60f).coerceIn(0f, 1f) else 0f
@@ -42,18 +42,16 @@ internal fun AudioMeter(levels: List<AudioLevel>) {
             held = false
         }
     }
-    val textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp, color = IrisPalette.Ink)
+    val textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp, color = TextPrimary)
     Row(
         modifier = Modifier
             .padding(vertical = 3.dp)
-            .luminousGlow(IrisPalette.Coral, enabled = held, radius = 8.dp, cornerRadius = 16.dp, alpha = 0.5f)
-            .embossedSurface(
-                fill = IrisPalette.GlassFill,
-                borderColor = if (held) IrisPalette.Coral else IrisPalette.Border,
-                glowAccent = if (held) IrisPalette.Coral else null,
-                cornerRadius = 16.dp,
+            .irisSurface(
+                fill = ScrimHud,
+                borderColor = if (held) AccentRecord else BorderSubtle,
+                cornerRadius = RadiusControl,
             )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -67,22 +65,22 @@ internal fun AudioMeter(levels: List<AudioLevel>) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(channel, style = textStyle.copy(color = IrisPalette.InkMuted))
-                    Canvas(Modifier.width(124.dp).height(6.dp)) {
+                    Text(channel, style = textStyle.copy(color = TextSecondary))
+                    Canvas(Modifier.width(64.dp).height(6.dp)) {
                         val cr = CornerRadius(size.height / 2f, size.height / 2f)
-                        drawRoundRect(IrisPalette.Recessed, cornerRadius = cr)
+                        drawRoundRect(Surface3, cornerRadius = cr)
                         val fill = level.rmsDbfs.fraction() * size.width
                         if (fill > 0f) {
-                            drawRoundRect(IrisPalette.Cyan, size = Size(fill, size.height), cornerRadius = cr)
+                            drawRoundRect(AccentPrimary, size = Size(fill, size.height), cornerRadius = cr)
                         }
                         val threshold = size.width * 0.8f
                         if (fill > threshold) {
-                            drawRoundRect(IrisPalette.Amber, Offset(threshold, 0f), Size(fill - threshold, size.height), cornerRadius = cr)
+                            drawRoundRect(AccentManual, Offset(threshold, 0f), Size(fill - threshold, size.height), cornerRadius = cr)
                         }
                         val stroke = 2.5.dp.toPx()
                         val marker = level.peakDbfs.fraction() * (size.width - stroke)
                         drawRoundRect(
-                            if (level.peakDbfs > -3f) IrisPalette.Coral else IrisPalette.Ink,
+                            if (level.peakDbfs > -3f) AccentRecord else if (level.peakDbfs > -12f) AccentManual else AccentPrimary,
                             Offset(marker, 0f),
                             Size(stroke, size.height),
                             cornerRadius = cr,
@@ -92,6 +90,6 @@ internal fun AudioMeter(levels: List<AudioLevel>) {
                 }
             }
         }
-        Text(if (held) "CLIP" else "dB", style = textStyle.copy(color = if (held) IrisPalette.Coral else IrisPalette.InkMuted))
+        Text(if (held) "CLIP" else "dB", style = textStyle.copy(color = if (held) AccentRecord else TextSecondary))
     }
 }

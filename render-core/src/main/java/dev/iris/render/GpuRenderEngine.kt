@@ -57,7 +57,7 @@ class GpuRenderEngine(context: Context) : RenderEngine {
                 Log.w(VERIFY, "Batch LUT import skipped name=$label reason=$reason")
             }
         }
-        return LutBatchImportResult(imported, failures)
+        return LutBatchImportResult(imported.distinctBy { it.id }, failures)
     }
 
     override fun importLut(uri: Uri): LutAsset {
@@ -83,13 +83,38 @@ class GpuRenderEngine(context: Context) : RenderEngine {
                 }
             }
             val cube = staging.reader().use(CubeLutParser::parse)
-            check(staging.renameTo(file)) { "Could not save LUT" }
-            val result = asset(file)
-            synchronized(this) { cached = result to cube }
+            val result = synchronized(this) {
+                // Serialize compare and publish across overlapping picker results. Keep the ID
+                // already referenced by saved presets, even if the import has a different name.
+                val duplicate = imports.listFiles().orEmpty().firstOrNull {
+                    it.isFile && it.extension == "cube" && it.length() == staging.length() && identical(it, staging)
+                }
+                if (duplicate != null) {
+                    Log.i(VERIFY, "Reused existing LUT name=$label")
+                    return asset(duplicate)
+                }
+                check(staging.renameTo(file)) { "Could not save LUT" }
+                asset(file).also { cached = it to cube }
+            }
             Log.i(VERIFY, "Imported LUT name=$label size=" + cube.size)
             return result
         } finally {
             staging.delete()
+        }
+    }
+
+    private fun identical(a: File, b: File): Boolean {
+        val left = ByteArray(65536)
+        val right = ByteArray(left.size)
+        a.inputStream().use { first ->
+            java.io.DataInputStream(b.inputStream()).use { second ->
+                while (true) {
+                    val count = first.read(left)
+                    if (count < 0) return second.read() == -1
+                    second.readFully(right, 0, count)
+                    if (!left.contentEquals(right)) return false
+                }
+            }
         }
     }
 

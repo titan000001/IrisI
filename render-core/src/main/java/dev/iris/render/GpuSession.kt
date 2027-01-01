@@ -24,7 +24,7 @@ internal class GpuSession(
     private val handler = Handler(thread.looper)
     private val pending = AtomicInteger()
     private val rejected = AtomicLong()
-    private val pipeline = plan.option?.pipeline ?: VideoPipelineMode.CLEAN_GPU
+    private val pipeline = plan.pipeline
     private val profile = plan.option?.profile ?: ColorProfile.REC_709
     private val egl = EglOutputs()
     private lateinit var shader: GradeProgram
@@ -44,7 +44,29 @@ internal class GpuSession(
     private var submitted = 0L
     private var gaps = 0L
     private var frameMs = 0f
+    private fun displayReady() = !closed && plan.display.isValid
+    private var times = SubmissionTimes()
+    private var previewStartNs = 0L
+    private var previewRejects = 0L
+    private var pacing = PreviewPacing(plan.option?.fps)
+    private var knownClock = plan.monotonicSource
+
+    /** Wall time on the GL thread including any blocking swaps/readbacks, not GPU timer queries. */
+    private class SubmissionTimes {
+        var frames = 0L
+        var upload = 0L
+        var encode = 0L
+        var attempts = 0L
+        var display = 0L
+        var swaps = 0L
+        var total = 0L
+        private fun mean(ns: Long, count: Long) = if (count == 0L) null else ns / 1e6 / count
+        override fun toString() = "frames=$frames meanFrameMs=" + mean(total, frames) +
+            " meanUploadMs=" + mean(upload, frames) + " encodeAttempts=$attempts meanEncodeMs=" + mean(encode, attempts) +
+            " displays=$swaps meanDisplayMs=" + mean(display, swaps)
+    }
     private var reportedNs = 0L
+    private var reportedZoom = 1f
     private var baked = false
 
     init {
@@ -125,16 +147,31 @@ internal class GpuSession(
                              offsetNs: Long) = sync {
         checkHealth()
         check(option.pipeline == pipeline && option.profile == profile)
+        packed?.drain(::delivered)
         shader.changeInput(option, facing, deviceDegrees, trackDegrees)
         texture?.setDefaultBufferSize(option.inputSize.width, option.inputSize.height)
         offset = offsetNs
         timeline.resetProducer()
+        // A replacement camera may have a different timestamp source.
+        if (startNs != Long.MAX_VALUE) knownClock = false
+        resetPreviewTiming()
+    }
+
+    private fun delivered(timestamp: Long, accepted: Boolean) {
+        if (accepted) {
+            submitted++
+            lastEncodedNs = timestamp
+        } else codecDrops++
     }
 
     private fun draw(sourceNs: Long, now: Long) {
+        val uploaded = System.nanoTime()
+        if (startNs == Long.MAX_VALUE && !displayReady()) return
         val timestamp = if (startNs != Long.MAX_VALUE && interval == null)
             timeline.pts(sourceNs, now, lastTimestamp) else sourceNs
         if (timestamp <= lastTimestamp) return
+        val zoom = plan.videoZoom?.invoke(now) ?: 1f
+        shader.videoZoom = zoom
         shader.verifyGrade()
         val looks = plan.looks()
         shader.select(looks.activeLut, load)
@@ -146,20 +183,40 @@ internal class GpuSession(
             gaps += (intervals - 1).coerceAtLeast(0)
         }
         lastTimestamp = timestamp
+        // Queue the live image before the codec window or P010 readback can block
+        // this thread. The encoder still receives the same input, grade and PTS.
+        if (displayReady()) {
+            val displayStart = System.nanoTime()
+            preview.draw(shader, looks.activeLut != null && paint == null, paint?.update(shader), now)
+            if (displayReady()) {
+                val sample = knownClock && startNs != Long.MAX_VALUE && times.swaps % 15L == 0L
+                val before = if (sample) System.nanoTime() else 0L
+                egl.swap()
+                val after = System.nanoTime()
+                pacing.swapped(sourceNs, after)
+                if (sample && sourceNs in 1..before) {
+                    Log.i(VERIFY, "RecordingSwap sourceNs=$sourceNs beforeNs=$before afterNs=$after")
+                }
+                times.swaps++
+            } else if (startNs == Long.MAX_VALUE) return
+            times.display += System.nanoTime() - displayStart
+        } else if (startNs == Long.MAX_VALUE) return
         if (timestamp >= startNs && (clock == null || clock.due(timestamp))) {
+            val encodeStart = System.nanoTime()
             val pts = clock?.ptsNs(submitted) ?: timestamp
             val before = submitted
             val pack = packed
             if (pack != null) {
-                if (pack.submit(shader, baked, submitted == 0L, pts)) submitted++ else codecDrops++
+                pack.submit(shader, baked, times.attempts == 0L, pts, ::delivered)
             } else {
                 egl.bind(true)
                 shader.draw(true, baked, submitted == 0L)
                 egl.swap(pts)
-                submitted++
+                delivered(pts, true)
                 egl.bind(false)
             }
-            if (submitted > before) lastEncodedNs = pts
+            times.attempts++
+            times.encode += System.nanoTime() - encodeStart
             if (clock != null && submitted > before) {
                 plan.onFrameCount(submitted)
                 if (submitted <= 6 || submitted % 60 == 0L) {
@@ -167,12 +224,32 @@ internal class GpuSession(
                 }
             }
         }
-        preview.draw(shader, looks.activeLut != null && paint == null, paint?.update(shader), now)
-        egl.swap()
-        frameMs = (System.nanoTime() - now) / 1e6f
+        val elapsed = System.nanoTime() - now
+        times.frames++
+        times.upload += uploaded - now
+        times.total += elapsed
+        frameMs = elapsed / 1e6f
+        if (startNs == Long.MAX_VALUE) {
+            if (previewStartNs == 0L) previewStartNs = now
+            val window = now + elapsed - previewStartNs
+            if (window >= 3_000_000_000L) {
+                val drops = rejected.get()
+                Log.i(VERIFY, "Preview $pipeline $profile swapFps=${times.swaps * 1e9 / window} " +
+                    "rejected=${drops - previewRejects} $pacing $times")
+                pacing.clearWindow()
+                previewRejects = drops
+                previewStartNs = now + elapsed
+                times = SubmissionTimes()
+            }
+        }
         if (now - reportedNs >= 250_000_000L || reportedNs == 0L) {
             val stats = stats()
             if (reportedNs == 0L) Log.i(VERIFY, "GPU first frame $stats timestampNs=$timestamp")
+            // Compare with the previous report so a ramp that settled between reports is visible.
+            if (reportedZoom != zoom || (reportedNs == 0L && zoom != 1f)) {
+                Log.i(VERIFY, "Video crop zoom=$zoom timestampNs=$timestamp recording=${timestamp >= startNs} pipeline=$pipeline")
+                reportedZoom = zoom
+            }
             reportedNs = now
             plan.onStats(stats)
         }
@@ -181,7 +258,7 @@ internal class GpuSession(
     private fun stats() = GpuTelemetry(pipeline, shader.input,
         plan.option?.size ?: plan.lightPaintSize ?: plan.preview.size, submitted,
         if (interval != null) codecDrops else maxOf(gaps, rejected.get()) + codecDrops,
-        frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp, shader.gradeVerified)
+        frameMs, packed?.bits ?: egl.bits, profile, baked, lastTimestamp, shader.gradeVerified, shader.videoZoom)
 
     override fun checkHealth() {
         error?.let { throw IllegalStateException("GPU $pipeline failed: " + it.message, it) }
@@ -201,7 +278,11 @@ internal class GpuSession(
         checkHealth()
         check((plan.encoder != null || packed != null) && startNs == Long.MAX_VALUE)
         codecDrops = 0L
+        times = SubmissionTimes()
+        // Keep the last idle swap so start-up stalls are included in the first gap.
+        pacing.clearWindow()
         interval = plan.timelapseIntervalMs?.let { IntervalClock(it, requireNotNull(plan.option).fps) }
+        packed?.begin(realtime = interval == null)
         startNs = System.nanoTime()
         lastTimestamp = 0L
         gaps = 0L
@@ -210,9 +291,22 @@ internal class GpuSession(
         reportedNs = 0L
     }
 
+    private fun resetPreviewTiming() {
+        if (startNs != Long.MAX_VALUE) return
+        pacing = PreviewPacing(plan.option?.fps)
+        times = SubmissionTimes()
+        previewStartNs = 0L
+        previewRejects = rejected.get()
+    }
+
     override fun endRecording() = sync {
         startNs = Long.MAX_VALUE
         checkHealth()
+        packed?.end(::delivered)
+        Log.i(VERIFY, "RecordingPreview $pipeline $profile swapFps=${pacing.swapFps} " +
+            "rejected=${rejected.get()} $pacing $times")
+        Log.i(VERIFY, "GL submission $pipeline $times rejected=" + rejected.get() + " gaps=$gaps codecDrops=$codecDrops")
+        resetPreviewTiming()
         stats().also { Log.i(VERIFY, "GPU EOS $it") }
     }
 
@@ -224,6 +318,9 @@ internal class GpuSession(
         try {
             sync {
                 texture?.setOnFrameAvailableListener(null)
+                runCatching { packed?.close() }.onFailure { Log.e(VERIFY, "P010 close failed", it) }
+                // Retire in-flight window draws before the next owner allocates its RAW buffers.
+                if (::shader.isInitialized) android.opengl.GLES30.glFinish()
                 cameraSurface?.release()
                 texture?.release()
                 egl.close()

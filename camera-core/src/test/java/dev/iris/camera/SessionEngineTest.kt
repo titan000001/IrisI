@@ -351,6 +351,73 @@ class SessionEngineTest {
         id, true, listOf(size), orientation = 90, activeArray = Dimensions(4000, 3000), manual = limits,
     )
 
+    @Test fun recordingEditsReachTheLiveStreamUntilFinalization() = runTest {
+        val discovered = LensCapabilityMap.group(listOf(camera("main", manual).copy(maxDigitalZoom = 3f)))
+        val lens = discovered.lenses.single()
+        val option = VideoOption(size, false, 30, ColorProfile.REC_709, "codec", "video/hevc",
+            1..50_000_000, lens.routes.first())
+        val audio = AudioCapabilities(sources = listOf(MicSource.MIC), sampleRates = listOf(48_000),
+            bitrates = listOf(192_000))
+        val main = lens.copy(video = VideoCapabilities(listOf(option), audio = audio))
+        val map = discovered.copy(lenses = listOf(main, main.copy(key = "another")))
+        var opens = 0
+        lateinit var live: kotlinx.coroutines.flow.StateFlow<ManualControls>
+        lateinit var owner: VideoSession
+        val engine = SessionEngine<String>(backgroundScope, Mutex(), { map },
+            { _, _, _, _, _, _, _ -> awaitCancellation() }, {},
+            videoStream = { _, _, active, _, controls, _, session, report ->
+                opens++
+                owner = session
+                live = controls
+                report(frame(active.key))
+                awaitCancellation()
+            })
+        engine.start()
+        engine.attach("preview", size, 1)
+        engine.video(CameraIntent.SetMode(CameraMode.VIDEO))
+        runCurrent()
+        engine.video(CameraIntent.SetVideoZoom(8f))
+        assertEquals(3f, owner.zoom.target, 0f)
+        engine.video(CameraIntent.SetLensSelectionLocked(true))
+        engine.select("another")
+        runCurrent()
+        assertEquals(1, opens)
+        engine.video(CameraIntent.StartRecording)
+        assertTrue(engine.state.value.video.lensSelectionLocked)
+        engine.select("another")
+        assertNull(owner.takeLens())
+        assertEquals(RecordingPhase.RECORDING, engine.state.value.video.phase)
+        assertEquals(3f, engine.state.value.video.zoomTarget, 0f)
+        engine.video(CameraIntent.SetVideoZoom(2f))
+        engine.video(CameraIntent.SetVideoZoom(Float.NaN))
+        assertEquals(2f, owner.zoom.target, 0f)
+        engine.control(CameraIntent.SetIso(400))
+        engine.control(CameraIntent.SetShutter(50_000_000L))
+        engine.control(CameraIntent.SetFocus(3f))
+        engine.control(CameraIntent.SetWhiteBalance(WhiteBalance(4000, 10)))
+        engine.control(CameraIntent.SetEv(2))
+        engine.video(CameraIntent.SetMode(CameraMode.PHOTO))
+        runCurrent()
+        assertEquals(1, opens)
+        assertEquals(CameraMode.VIDEO, engine.state.value.mode)
+        assertEquals(ManualControls(iso = 400, exposureTimeNs = 1_000_000_000L / option.fps,
+            focusDistance = 3f, whiteBalance = WhiteBalance(4000, 10)), live.value)
+        engine.control(CameraIntent.SetIso(null))
+        engine.control(CameraIntent.SetShutter(null))
+        engine.control(CameraIntent.SetEv(2))
+        assertEquals(2, live.value.evSteps)
+        engine.video(CameraIntent.SetLensSelectionLocked(false))
+        engine.select("another")
+        assertEquals("another", owner.takeLens()?.key)
+        engine.video(CameraIntent.StopRecording)
+        val final = live.value
+        engine.control(CameraIntent.SetIso(800))
+        engine.video(CameraIntent.SetVideoZoom(1f))
+        assertEquals(2f, engine.state.value.video.zoomTarget, 0f)
+        assertEquals(RecordingPhase.STOPPING, engine.state.value.video.phase)
+        assertEquals(final, live.value)
+    }
+
     @Test fun sliderUpdatesStayInSessionAndNeverBecomeTelemetry() = runTest {
         val map = LensCapabilityMap.group(listOf(camera("main", manual)))
         var opens = 0

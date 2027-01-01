@@ -27,6 +27,17 @@ class BurstCoordinatorTest {
         }
     }
 
+    @Test fun invalidatedBracketRequiresAnotherShutterPress() {
+        val status = CaptureStatus(mode = CaptureMode.RAW_BURST, burstBracketEvStep = 1f)
+        val noEv = lens.copy(manual = ManualCapabilities())
+        val cancelled = requireNotNull(BurstCoordinator.rejectUnsupportedBracket(status, ManualControls(), noEv))
+        assertFalse(cancelled.bursting || cancelled.inFlight)
+        assertNotNull(cancelled.error)
+        assertNull(BurstCoordinator.rejectUnsupportedBracket(cancelled, ManualControls(), noEv))
+        assertNull(BurstCoordinator.rejectUnsupportedBracket(status, ManualControls(), lens))
+        assertNull(BurstCoordinator.rejectUnsupportedBracket(status.copy(mode = CaptureMode.RAW_DNG), ManualControls(), noEv))
+    }
+
     @Test fun unlimitedBurstStopsOnlyOnStopOrFailure() {
         val state = CaptureStatus(bursting = true, burstFrameCount = 500)
         assertTrue(BurstCoordinator.needsMore(state))

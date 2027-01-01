@@ -1,6 +1,5 @@
 package dev.iris.viewfinder
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,11 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -117,13 +114,13 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
         pending = intent
         send(intent)
     }
-    CameraSheet("Presets", dismiss) {
+    IrisModalBottomSheet("Presets", dismiss) {
         val edit = editing
         val remove = deleting
         val dialogFocus = LocalFocusManager.current
         if (remove != null) {
             Text("Delete “${remove.name}”?", Modifier.fillMaxWidth().padding(10.dp),
-                style = MaterialTheme.typography.titleMedium.copy(color = Bench.Bone, textAlign = TextAlign.Start))
+                style = MaterialTheme.typography.titleMedium.copy(color = TextPrimary, textAlign = TextAlign.Start))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 IrisActionButton("Cancel", enabled = available, primary = false) { deleting = null }
                 IrisActionButton("Delete", IrisIcons.Delete, available, destructive = true, description = "Confirm delete preset") {
@@ -141,17 +138,17 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
             )
         }
         state.presetError?.let {
-            Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.Coral))
+            Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall.copy(color = AccentRecord))
         }
         if (remove == null && edit == null) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
+            Column(Modifier.padding(bottom = 8.dp)) {
                 for (starter in listOf(false, true)) {
                     val items = presets.filter { it.isStarter == starter }
                     if (items.isEmpty()) continue
                     Text(
                         if (starter) "STARTERS" else "SAVED",
                         modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 6.dp),
-                        style = MaterialTheme.typography.labelSmall.copy(color = IrisPalette.Cyan, letterSpacing = 1.2.sp),
+                        style = SectionLabel.copy(color = TextSecondary),
                     )
                     items.forEach { preset ->
                         key(preset.id) {
@@ -159,10 +156,10 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 3.dp)
-                                    .embossedSurface(
-                                        fill = IrisPalette.Raised,
-                                        borderColor = IrisPalette.Border,
-                                        cornerRadius = 18.dp,
+                                    .irisSurface(
+                                        fill = Surface2,
+                                        borderColor = BorderSubtle,
+                                        cornerRadius = RadiusControl,
                                     )
                                     .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -178,20 +175,20 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
                                 ) {
                                     Text(
                                         preset.name,
-                                        style = MaterialTheme.typography.bodyMedium.copy(color = IrisPalette.Ink, fontWeight = FontWeight.Medium),
+                                        style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary, fontWeight = FontWeight.Medium),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         preset.summary(),
-                                        style = MaterialTheme.typography.bodySmall.copy(color = IrisPalette.InkMuted, fontSize = 10.5.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary, fontSize = 10.5.sp),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (!starter) {
-                                    IrisIconButton(IrisIcons.Edit, "Rename ${preset.name}", enabled = available, accent = IrisPalette.Cyan) { editing = preset }
-                                    IrisIconButton(IrisIcons.Delete, "Delete ${preset.name}", enabled = available, tint = IrisPalette.Coral) {
+                                    IrisIconButton(IrisIcons.Edit, "Rename ${preset.name}", enabled = available, accent = AccentPrimary) { editing = preset }
+                                    IrisIconButton(IrisIcons.Delete, "Delete ${preset.name}", enabled = available, tint = AccentRecord) {
                                         dialogFocus.clearFocus()
                                         deleting = preset
                                     }
@@ -206,7 +203,7 @@ internal fun PresetSheet(state: CameraState, send: (CameraIntent) -> Unit, dismi
 }
 
 @Composable
-private fun PresetNameEditor(
+internal fun PresetNameEditor(
     editing: CameraPreset?, presets: List<CameraPreset>, available: Boolean, cancel: () -> Unit, save: (String) -> Unit,
 ) {
     var field by remember(editing) {
@@ -228,13 +225,13 @@ private fun PresetNameEditor(
             onValueChange = { field = it },
             modifier = Modifier.weight(1f).focusRequester(focus)
                 .semantics { contentDescription = "Preset name" }
-                .border(0.75.dp, Bench.HairlineStrong, SharpShape)
-                .sizeIn(minHeight = 44.dp)
+                .irisSurface(Surface2, if (field.text.isNotEmpty() && error != null) AccentRecord else BorderStrong)
+                .sizeIn(minHeight = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             enabled = available,
             singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = Bench.Bone, fontSize = 13.sp),
-            cursorBrush = SolidColor(Bench.Brass),
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = TextPrimary, fontSize = 13.sp),
+            cursorBrush = SolidColor(AccentPrimary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (valid) save(name) }),
             decorationBox = { inner ->
@@ -242,7 +239,7 @@ private fun PresetNameEditor(
                     if (field.text.isEmpty()) {
                         Text(
                             if (editing == null) "Name current setup" else "Preset name",
-                            style = MaterialTheme.typography.bodySmall.copy(color = Bench.InkMuted),
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -251,15 +248,15 @@ private fun PresetNameEditor(
                 }
             },
         )
-        if (editing != null) IrisActionButton("Cancel", enabled = available, primary = false, onClick = cancel)
+        if (editing != null) IrisIconButton(IrisIcons.Close, "Cancel rename", enabled = available, onClick = cancel)
         IrisActionButton(
-            label = if (editing == null) "Save" else "Rename",
+            label = if (editing == null) "SAVE" else "RENAME",
             enabled = valid,
-            primary = true,
+            tonal = true,
             description = if (editing == null) "Save preset" else "Confirm rename preset",
         ) { save(name) }
     }
     if (field.text.isNotEmpty() && error != null) {
-        Text(error, Modifier.fillMaxWidth().padding(4.dp), style = MaterialTheme.typography.bodySmall.copy(color = Bench.Vermilion))
+        Text(error, Modifier.fillMaxWidth().padding(4.dp), style = MaterialTheme.typography.bodySmall.copy(color = AccentRecord))
     }
 }

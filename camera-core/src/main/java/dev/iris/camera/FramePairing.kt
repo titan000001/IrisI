@@ -8,6 +8,8 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
     private val onPair: (I, R) -> Unit,
     private val onDrop: (String) -> Unit,
     private val resultCapacity: Int = capacity,
+    private val dropResult: (R, String) -> Unit = { _, reason -> onDrop(reason) },
+    private val disposable: (R) -> Boolean = { false },
 ) {
     private data class Pending<T>(val value: T, val deadline: Long)
     private val images = linkedMapOf<Long, Pending<I>>()
@@ -33,10 +35,12 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
         expire(now)
         val image = images.remove(timestamp)
         if (image != null) return onPair(image.value, result)
-        if (timestamp in results) return onDrop("Duplicate capture result at $timestamp")
+        if (timestamp in results) return dropResult(result, "Duplicate capture result at $timestamp")
         if (results.size >= resultCapacity) {
-            results.remove(results.keys.first())
-            onDrop("Too many unmatched results")
+            val victim = results.entries.firstOrNull { disposable(it.value.value) }?.key
+            if (victim == null && disposable(result)) return
+            val removed = results.remove(victim ?: results.keys.first())!!
+            dropResult(removed.value, "Too many unmatched results")
         }
         results[timestamp] = Pending(result, now + waitMs)
     }
@@ -57,7 +61,7 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
         }
         results.entries.removeAll { (key, pending) ->
             if (pending.deadline > now) return@removeAll false
-            onDrop("Missing capture image at $key")
+            dropResult(pending.value, "Missing capture image at $key")
             true
         }
     }
@@ -65,7 +69,7 @@ internal class FramePairing<I : AutoCloseable, R : Any>(
     fun clear() {
         images.values.forEach { it.value.close() }
         images.clear()
-        repeat(results.size) { onDrop("Capture closed before image arrived") }
+        results.values.forEach { dropResult(it.value, "Capture closed before image arrived") }
         results.clear()
     }
 }

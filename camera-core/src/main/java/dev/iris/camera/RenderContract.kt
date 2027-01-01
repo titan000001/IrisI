@@ -30,6 +30,8 @@ data class GpuTelemetry(
     val lastTimestampNs: Long = 0L,
     /** The live shader's transfer and gamut passed a reference-patch readback. */
     val gradeVerified: Boolean = false,
+    /** Digital zoom actually sampled for this frame, separate from Camera2 optical routing. */
+    val videoZoom: Float = 1f,
 ) {
     internal fun matchesOutput(option: VideoOption) = gradeVerified && pipeline == option.pipeline &&
         profile == option.profile && output == option.size && outputBits == (if (option.main10) 10 else 8)
@@ -42,7 +44,7 @@ class BayerFrame(
     val plane: ByteBuffer, val rowStrideBytes: Int, val timestampNs: Long,
     val cfa: BayerPattern, val black: FloatArray, val white: Float, val gains: FloatArray,
     val matrix: FloatArray, val shading: FloatArray?, val shadingSize: Dimensions?,
-    private val release: () -> Unit,
+    val postRawGain: Float, private val release: () -> Unit,
 ) : AutoCloseable {
     override fun close() = release()
 }
@@ -62,7 +64,15 @@ data class RenderPlan(
     val onFrameCount: (Long) -> Unit = {},
     /** Sensor-space size of the clean OES stream for light painting. */
     val lightPaintSize: Dimensions? = null,
-)
+    /** A photo preview shares the still reader and has no encoder. */
+    val photoRawSize: Dimensions? = null,
+    /** Video source timestamps have a known mapping to System.nanoTime(). */
+    val monotonicSource: Boolean = false,
+    /** Evaluate once per source frame before rendering either output. */
+    val videoZoom: ((Long) -> Float)? = null,
+) {
+    val pipeline get() = option?.pipeline ?: if (photoRawSize != null) VideoPipelineMode.RAW_ISP else VideoPipelineMode.CLEAN_GPU
+}
 
 /** Tightly packed little-endian limited-range P010. Consume before returning. */
 fun interface P010Sink {

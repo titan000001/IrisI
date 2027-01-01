@@ -1,5 +1,7 @@
 package dev.iris.camera
 
+import android.hardware.camera2.CameraCharacteristics as Keys
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.RggbChannelVector
 import kotlin.math.expm1
@@ -50,7 +52,49 @@ internal object Manual3AMath {
         return RggbGains(normalized(red), g, g, normalized(blue))
     }
 
-    fun vector(wb: WhiteBalance) = with(gains(wb)) { RggbChannelVector(red, greenEven, greenOdd, blue) }
+    /** Project D55 XYZ through the reference and per-unit sensor transforms.
+     * Interpolate the responses in reciprocal temperature at the origin of gains(). */
+    fun daylight(sensor: Keys): RggbGains? {
+        fun ColorSpaceTransform.map(xyz: FloatArray) = FloatArray(3) { row ->
+            var sum = 0f
+            for (column in 0..2) sum += getElement(column, row).toFloat() * xyz[column]
+            sum
+        }
+        fun response(color: ColorSpaceTransform?, calibration: ColorSpaceTransform?): FloatArray? {
+            val reference = color?.map(floatArrayOf(.95682f, 1f, .92149f)) ?: return null
+            return (calibration?.map(reference) ?: reference).takeIf { rgb ->
+                rgb.all { it.isFinite() && it > 0f } && rgb.max() / rgb.min() <= 8f
+            }
+        }
+        fun temperature(light: Int?) = when (light) {
+            Keys.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_A -> 2856f
+            Keys.SENSOR_REFERENCE_ILLUMINANT1_D50 -> 5003f
+            Keys.SENSOR_REFERENCE_ILLUMINANT1_D55 -> 5503f
+            Keys.SENSOR_REFERENCE_ILLUMINANT1_D65 -> 6504f
+            Keys.SENSOR_REFERENCE_ILLUMINANT1_D75 -> 7504f
+            else -> null
+        }
+        val a = response(sensor[Keys.SENSOR_COLOR_TRANSFORM1], sensor[Keys.SENSOR_CALIBRATION_TRANSFORM1])
+        val b = response(sensor[Keys.SENSOR_COLOR_TRANSFORM2], sensor[Keys.SENSOR_CALIBRATION_TRANSFORM2])
+        val t1 = temperature(sensor[Keys.SENSOR_REFERENCE_ILLUMINANT1])
+        val t2 = temperature(sensor[Keys.SENSOR_REFERENCE_ILLUMINANT2]?.toInt())
+        val rgb = if (a != null && b != null && t1 != null && t2 != null && t1 != t2) {
+            val weight = ((1f / 5500 - 1f / t1) / (1f / t2 - 1f / t1)).coerceIn(0f, 1f)
+            FloatArray(3) { a[it] + weight * (b[it] - a[it]) }
+        } else if (t1 == null && t2 != null && b != null) b else a ?: b ?: return null
+        return RggbGains(rgb[1] / rgb[0], 1f, 1f, rgb[1] / rgb[2])
+    }
+
+    fun vector(wb: WhiteBalance, reference: RggbGains): RggbChannelVector {
+        val delta = gains(wb)
+        val r = reference.red * delta.red
+        val even = reference.greenEven * delta.greenEven
+        val odd = reference.greenOdd * delta.greenOdd
+        val b = reference.blue * delta.blue
+        val floor = minOf(r, even, odd, b)
+        fun channel(value: Float) = (value / floor).coerceIn(1f, 3f)
+        return RggbChannelVector(channel(r), channel(even), channel(odd), channel(b))
+    }
 
     private fun LensCapabilities.canExposeManually() = supportsManualSensor &&
         isoRange?.let { it.first > 0 && !it.isEmpty() } == true &&

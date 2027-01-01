@@ -20,6 +20,24 @@ class SettingsStoreTest {
         assertEquals(value, SettingsStore(folder.root).load())
         assertEquals(listOf("settings.json"), folder.root.list()?.toList())
     }
+    @Test fun preferredInputResolvesBeforeFirstStreamAndSurvivesUnavailableRoutes() {
+        val stored = value.copy(preferredAudioInput = "Recorder #12")
+        SettingsStore(folder.root).save(stored)
+        val loaded = SettingsStore(folder.root).load()
+        assertEquals(stored, loaded)
+        val size = Dimensions(640, 480)
+        val option = VideoOption(size, false, 30, ColorProfile.LOG, "codec", "hevc", 1..50_000_000,
+            LensRoute.DirectOpen("lens", listOf(size), 90))
+        val input = AudioInput(38, "Recorder #38", listOf(48_000))
+        fun resolve(vararg inputs: AudioInput) = requireNotNull(loaded.videoFor(VideoCapabilities(listOf(option),
+            audio = AudioCapabilities(inputs.toList(), listOf(MicSource.MIC), listOf(48_000, 44_100), listOf(256_000))))).audio
+        assertEquals(AudioSettings(MicSource.MIC, 38, 48_000, 256_000), resolve(input))
+        assertEquals(AudioSettings(MicSource.MIC, null, 44_100, 256_000), resolve())
+        assertNull(resolve(input, input.copy(id = 39, name = "Recorder #39")).deviceId)
+        assertNull(resolve(input.copy(sampleRates = emptyList())).deviceId)
+        assertEquals(12, resolve(input, input.copy(id = 12, name = "Recorder #12")).deviceId)
+        assertEquals(stored, SettingsStore(folder.root).load())
+    }
     @Test fun corruptOrInvalidDocumentsAreQuarantined() {
         val file = File(folder.root, "settings.json")
         for (bad in listOf("{", "null", """{"mode":"unknown"}""", """{"zebra":101}""")) {

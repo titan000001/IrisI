@@ -143,7 +143,10 @@ class MediaGalleryRepository(
                 val tracks = (0 until extractor.trackCount).map(extractor::getTrackFormat)
                 fun track(kind: String) = tracks.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith(kind) == true }
                 val video = track("video/") ?: return null
-                val actual = EncodedVideoInspection.telemetry(video, track("audio/"))
+                // The MP4 tags for Log and Rec.709 are identical. Only the recording session
+                // knows which curve was applied. Retain the file's standard and transfer verbatim.
+                val tags = EncodedVideoInspection.telemetry(video, track("audio/"))
+                val actual = if (tags.profile == ColorProfile.REC_709) tags.copy(profile = null) else tags
                 val duration = if (video.containsKey(MediaFormat.KEY_DURATION)) video.getLong(MediaFormat.KEY_DURATION) else null
                 val rate = if (video.containsKey(MediaFormat.KEY_FRAME_RATE)) {
                     try { video.getInteger(MediaFormat.KEY_FRAME_RATE) } catch (_: ClassCastException) {

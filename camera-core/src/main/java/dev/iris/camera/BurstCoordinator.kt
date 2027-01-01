@@ -7,6 +7,13 @@ import kotlin.math.roundToLong
 
 /** Every reserved slot stays outstanding until the writer publishes or drops that file. */
 internal object BurstCoordinator {
+    /** A lens or exposure change can invalidate a previously selected bracket. */
+    fun rejectUnsupportedBracket(status: CaptureStatus, controls: ManualControls, lens: LensCapabilities): CaptureStatus? {
+        if (status.mode != CaptureMode.RAW_BURST || status.burstBracketEvStep == 0f || supported(controls, lens)) return null
+        return status.copy(burstBracketEvStep = 0f,
+            error = "Bracketing unavailable with this exposure. Press again for a regular burst.")
+    }
+
     fun canSubmit(status: CaptureStatus, outstanding: Int, controls: ManualControls): Boolean {
         if (!status.bursting) return false
         if (status.burstLimit?.let { status.burstFrameCount + outstanding >= it } == true) return false
