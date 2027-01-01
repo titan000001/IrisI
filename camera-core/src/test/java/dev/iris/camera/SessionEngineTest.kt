@@ -96,13 +96,16 @@ class SessionEngineTest {
         engine.monitor(CameraIntent.SetZebraThreshold(0))
         engine.monitor(CameraIntent.SetHistogram(true))
         engine.monitor(CameraIntent.SetFocusPeaking(true))
+        engine.monitor(CameraIntent.SetPeakingColor(PeakingColor.YELLOW))
+        engine.monitor(CameraIntent.SetPeakingSensitivity(PeakingSensitivity.HIGH))
         engine.monitor(CameraIntent.SetFrameGuide(FrameGuide.GRID_3X3))
         runCurrent()
         assertEquals(1, opened)
         engine.select("tele")
         runCurrent()
         assertEquals(2, opened)
-        assertEquals(MonitoringSettings(true, false, 70, true, false, FrameGuide.GRID_3X3),
+        assertEquals(MonitoringSettings(true, false, 70, true, false, FrameGuide.GRID_3X3,
+            PeakingColor.YELLOW, PeakingSensitivity.HIGH),
             engine.state.value.monitoring)
         engine.video(CameraIntent.SetMode(CameraMode.LIGHT_PAINT))
         runCurrent()

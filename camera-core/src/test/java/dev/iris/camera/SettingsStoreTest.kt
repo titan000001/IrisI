@@ -70,6 +70,27 @@ class SettingsStoreTest {
         val legacy = SettingsStore(folder.root).load()
         assertEquals(VolumeKeyMode.SHUTTER, legacy.effectiveVolumeKeyMode)
         assertEquals(0, legacy.selfTimerSec)
+        assertEquals(PeakingColor.CYAN, legacy.effectivePeakingColor)
+        assertEquals(PeakingSensitivity.MEDIUM, legacy.effectivePeakingSensitivity)
+        assertEquals(VideoStabilizationMode.OFF, legacy.effectiveVideoStabilization)
+        assertFalse(legacy.lockAeOnRecord)
+        assertFalse(legacy.lockAfOnRecord)
+        assertFalse(legacy.lockAwbOnRecord)
+        assertFalse(legacy.autoPeakingOnFocus)
+        assertFalse(legacy.autoZebrasOnExposure)
+
+        val inspired = updated.copy(
+            peakingColor = PeakingColor.YELLOW,
+            peakingSensitivity = PeakingSensitivity.HIGH,
+            autoPeakingOnFocus = true,
+            autoZebrasOnExposure = true,
+            lockAeOnRecord = true,
+            lockAfOnRecord = true,
+            lockAwbOnRecord = true,
+            videoStabilization = VideoStabilizationMode.EIS,
+        )
+        SettingsStore(folder.root).save(inspired)
+        assertEquals(inspired, SettingsStore(folder.root).load())
     }
 
     @Test fun adaptedDefaultsDoNotOverwriteTheSavedChoiceForOtherLenses() {

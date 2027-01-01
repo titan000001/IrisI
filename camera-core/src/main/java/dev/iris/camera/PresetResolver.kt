@@ -95,7 +95,8 @@ internal class PresetResolver(private val state: CameraState, private val log: (
         val looks = LookSettings(lut, saved.lutBakeIn && lut != null, saved.crispness && state.gpuAvailable)
         val monitor = saved.monitoring.run {
             copy(showHistogram = showHistogram && state.gpuAvailable, showZebras = showZebras && state.gpuAvailable,
-                showFocusPeaking = showFocusPeaking && state.gpuAvailable, zebraThresholdIre = zebraThresholdIre.coerceIn(70, 100))
+                showFocusPeaking = showFocusPeaking && state.gpuAvailable,
+                showFalseColor = showFalseColor && state.gpuAvailable, zebraThresholdIre = zebraThresholdIre.coerceIn(70, 100))
         }
         val creative = CreativeStatus(timelapseProfile = saved.timelapseProfile,
             timelapseOutputFps = saved.timelapseOutputFps, timelapseBitrate = saved.timelapseBitrate).admit(lapse)

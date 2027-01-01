@@ -18,7 +18,7 @@ internal class P010Writer(surface: Surface, option: VideoOption) : P010Sink, Aut
         else DataSpace.DATASPACE_BT709
     private val writer = ImageWriter.Builder(surface)
         .setImageFormat(ImageFormat.YCBCR_P010)
-        .setMaxImages(2)
+        .setMaxImages(3)
         .setUsage(HardwareBuffer.USAGE_VIDEO_ENCODE or HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)
         .build()

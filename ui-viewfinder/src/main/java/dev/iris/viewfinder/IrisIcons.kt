@@ -558,4 +558,59 @@ internal object IrisIcons {
             }
         }
     }
+
+    /** ISO light-sensitivity sensor gauge icon */
+    val IsoBadge: ImageVector by lazy {
+        icon("IrisIsoBadge") {
+            stroke(1.75f) {
+                moveTo(5.5f, 4.5f); lineTo(18.5f, 4.5f)
+                quadTo(20.5f, 4.5f, 20.5f, 6.5f); lineTo(20.5f, 17.5f)
+                quadTo(20.5f, 19.5f, 18.5f, 19.5f); lineTo(5.5f, 19.5f)
+                quadTo(3.5f, 19.5f, 3.5f, 17.5f); lineTo(3.5f, 6.5f)
+                quadTo(3.5f, 4.5f, 5.5f, 4.5f); close()
+                moveTo(7f, 16.5f); lineTo(17f, 7.5f)
+                moveTo(7f, 9f); lineTo(10.5f, 9f)
+                moveTo(8.75f, 7.25f); lineTo(8.75f, 10.75f)
+                moveTo(13.5f, 15.2f); lineTo(17f, 15.2f)
+            }
+        }
+    }
+
+    /** Distinct RAW sensor chip icon with Bayer mosaic nodes */
+    val RawSensor: ImageVector by lazy {
+        icon("IrisRawSensor") {
+            stroke(1.8f) {
+                moveTo(7f, 5.5f); lineTo(17f, 5.5f)
+                quadTo(18.5f, 5.5f, 18.5f, 7f); lineTo(18.5f, 17f)
+                quadTo(18.5f, 18.5f, 17f, 18.5f); lineTo(7f, 18.5f)
+                quadTo(5.5f, 18.5f, 5.5f, 17f); lineTo(5.5f, 7f)
+                quadTo(5.5f, 5.5f, 7f, 5.5f); close()
+                moveTo(9.5f, 2.8f); lineTo(9.5f, 5.5f)
+                moveTo(14.5f, 2.8f); lineTo(14.5f, 5.5f)
+                moveTo(9.5f, 18.5f); lineTo(9.5f, 21.2f)
+                moveTo(14.5f, 18.5f); lineTo(14.5f, 21.2f)
+                moveTo(2.8f, 9.5f); lineTo(5.5f, 9.5f)
+                moveTo(2.8f, 14.5f); lineTo(5.5f, 14.5f)
+                moveTo(18.5f, 9.5f); lineTo(21.2f, 9.5f)
+                moveTo(18.5f, 14.5f); lineTo(21.2f, 14.5f)
+            }
+            filled {
+                moveTo(9.2f, 9.2f); arcTo(1.2f, 1.2f, 0f, true, true, 9.19f, 9.2f); close()
+                moveTo(14.8f, 9.2f); arcTo(1.2f, 1.2f, 0f, true, true, 14.79f, 9.2f); close()
+                moveTo(9.2f, 14.8f); arcTo(1.2f, 1.2f, 0f, true, true, 9.19f, 14.8f); close()
+                moveTo(14.8f, 14.8f); arcTo(1.2f, 1.2f, 0f, true, true, 14.79f, 14.8f); close()
+            }
+        }
+    }
+
+    /** Distinct LUT color-grading overlapping triad icon */
+    val LutGrade: ImageVector by lazy {
+        icon("IrisLutGrade") {
+            stroke(1.75f) {
+                moveTo(12f, 4.2f); arcTo(4.6f, 4.6f, 0f, true, true, 11.99f, 4.2f); close()
+                moveTo(8.1f, 10.9f); arcTo(4.6f, 4.6f, 0f, true, true, 8.09f, 10.9f); close()
+                moveTo(15.9f, 10.9f); arcTo(4.6f, 4.6f, 0f, true, true, 15.89f, 10.9f); close()
+            }
+        }
+    }
 }

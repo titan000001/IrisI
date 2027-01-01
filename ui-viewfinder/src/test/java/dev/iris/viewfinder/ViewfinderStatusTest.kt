@@ -17,6 +17,7 @@ import dev.iris.camera.DeviceLevelState
 import dev.iris.camera.Dimensions
 import dev.iris.camera.Facing
 import dev.iris.camera.GpuTelemetry
+import dev.iris.camera.LensPill
 import dev.iris.camera.LensRoute
 import dev.iris.camera.ManualControls
 import dev.iris.camera.PreviewSpec
@@ -95,9 +96,9 @@ class ViewfinderStatusTest {
             burstLimit = 3, burstBracketEvStep = 1f)).formatSummary())
         assertEquals("1s · Log", state.copy(mode = CameraMode.TIMELAPSE).formatSummary())
         assertEquals("Lighten", state.copy(mode = CameraMode.LIGHT_PAINT).formatSummary())
-        assertEquals("SLOG3…", video.profileLabel())
-        assertEquals("SLOG3!", video.copy(logAccepted = false).profileLabel())
-        assertEquals("SLOG3", video.copy(logAccepted = true).profileLabel())
+        assertEquals("Log…", video.profileLabel())
+        assertEquals("Log!", video.copy(logAccepted = false).profileLabel())
+        assertEquals("Log", video.copy(logAccepted = true).profileLabel())
         assertNull(state.copy(mode = CameraMode.VIDEO).formatSummary())
     }
 
@@ -276,5 +277,95 @@ class QuickReviewTest {
         assertEquals(8f, deep.zoom, .001f)
         assertEquals(Offset(-1400f, 200f), deep.offset)
         assertEquals(deep, deep.change(Size.Zero, wide, center, Offset.Zero, 1f))
+    }
+
+    @Test fun thermalLabelReportsOnlyModerateOrHigher() {
+        assertNull(thermalLabel(null))
+        assertNull(thermalLabel(0))
+        assertNull(thermalLabel(1))
+        assertEquals("THERMAL MOD", thermalLabel(2))
+        assertEquals("THERMAL HIGH", thermalLabel(3))
+        assertEquals("THERMAL CRIT", thermalLabel(4))
+    }
+
+    @Test fun widerLensPillFindsNextWiderUnlockedLens() {
+        val pills = listOf(
+            LensPill("3", "0.6×", selected = false),
+            LensPill("2", "1×", selected = true),
+            LensPill("4", "4.8×", selected = false),
+        )
+        val base = CameraState(mode = CameraMode.VIDEO, lensPills = pills)
+        assertEquals("3", base.widerLensPill()?.key)
+        assertNull(base.copy(video = VideoStatus(lensSelectionLocked = true)).widerLensPill())
+        assertNull(base.copy(mode = CameraMode.PHOTO).widerLensPill())
+        val onWide = base.copy(lensPills = listOf(
+            LensPill("3", "0.6×", selected = true),
+            LensPill("2", "1×", selected = false),
+        ))
+        assertNull(onWide.widerLensPill())
+    }
+
+    @Test fun unifiedZoomRoutesAcrossAllOpticalLensesWithHysteresis() {
+        val stops = listOf(
+            OpticalZoomStop("3", "0.6×", 0.6f, 4f),
+            OpticalZoomStop("2", "1×", 1.0f, 4f),
+            OpticalZoomStop("4", "4.8×", 4.8f, 4f),
+        )
+        // Switching forward from ultrawide -> main -> tele
+        assertEquals(ZoomRoute.SwitchLens("2"), routeUnifiedZoom(stops, "3", 1.05f, hysteresis = 0.03f))
+        val stayWide = routeUnifiedZoom(stops, "3", 1.01f, hysteresis = 0.03f) as ZoomRoute.Digital
+        assertEquals(1.01f / 0.6f, stayWide.factor, 0.001f)
+        assertEquals(ZoomRoute.SwitchLens("4"), routeUnifiedZoom(stops, "2", 5.0f, hysteresis = 0.03f))
+        val stayMain = routeUnifiedZoom(stops, "2", 4.85f, hysteresis = 0.03f) as ZoomRoute.Digital
+        assertEquals(4.0f, stayMain.factor, 0.001f) // clamped to active digitalLimit=4f
+        // Switching backward from tele -> main -> ultrawide
+        assertEquals(ZoomRoute.SwitchLens("2"), routeUnifiedZoom(stops, "4", 4.6f, hysteresis = 0.03f))
+        val stayTele = routeUnifiedZoom(stops, "4", 4.75f, hysteresis = 0.03f) as ZoomRoute.Digital
+        assertEquals(1.0f, stayTele.factor, 0.001f)
+        assertEquals(ZoomRoute.SwitchLens("3"), routeUnifiedZoom(stops, "2", 0.94f, hysteresis = 0.03f))
+        // Effective display zoom reflects active lens magnification
+        assertEquals(0.6f, effectiveDisplayZoom(stops, "3", 1.0f), 0.001f)
+        assertEquals(2.4f, effectiveDisplayZoom(stops, "2", 2.4f), 0.001f)
+        assertEquals(7.2f, effectiveDisplayZoom(stops, "4", 1.5f), 0.001f)
+        // Log-spaced ticks are strictly monotonic and label every optical stop
+        val ticks = UnifiedZoomTicks(stops)
+        assertTrue(ticks.labels.contains("0.6×"))
+        assertTrue(ticks.labels.contains("1×"))
+        assertTrue(ticks.labels.contains("4.8×"))
+        for (i in 1..ticks.last) assertTrue(ticks.ratio(i) > ticks.ratio(i - 1))
+    }
+
+    @Test fun aspectRatioLabelsAndCropPercentagesAreAccurate() {
+        val sensor = Dimensions(4080, 3072) // ~4:3
+        val uhd = Dimensions(3840, 2160)   // 16:9
+        val fhd = Dimensions(1920, 1080)
+        assertEquals("4:3", sensor.aspectTag())
+        assertEquals("16:9", uhd.aspectTag())
+        assertEquals("4K", uhd.shortTier())
+        assertEquals("1080p", fhd.shortTier())
+        assertEquals(0, sensor.aspectCropPercent(sensor))
+        assertTrue(uhd.aspectCropPercent(sensor) in 24..26)
+        val dummyRoute = LensRoute.DirectOpen("2", listOf(uhd), 90)
+        val openGateOpt = VideoOption(
+            size = sensor,
+            openGate = true,
+            fps = 30,
+            profile = ColorProfile.REC_709,
+            encoderName = "c2.test.hevc",
+            mime = "video/hevc",
+            bitrateRange = 10_000_000..100_000_000,
+            route = dummyRoute,
+        )
+        val uhdOpt = openGateOpt.copy(size = uhd, inputSize = uhd, openGate = false)
+        assertEquals("Full", openGateOpt.ratioKey())
+        assertEquals("16:9", uhdOpt.ratioKey())
+        assertEquals("16:9 · 4K", uhdOpt.pillLabel())
+        assertTrue(openGateOpt.pillLabel().startsWith("Full 4:3"))
+        assertEquals("OG", openGateOpt.resolutionBadge())
+        assertEquals("4K", uhdOpt.resolutionBadge())
+        assertEquals("1836p", uhdOpt.copy(size = Dimensions(3264, 1836)).resolutionBadge())
+        assertEquals("360p", uhdOpt.copy(size = Dimensions(640, 360)).resolutionBadge())
+        assertEquals("< 1 Mbps", 1.bitrateBoundLabel())
+        assertEquals("120 Mbps", 120_000_000.bitrateBoundLabel())
     }
 }

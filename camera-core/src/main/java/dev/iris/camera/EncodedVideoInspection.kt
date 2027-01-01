@@ -29,10 +29,26 @@ internal object EncodedVideoInspection {
         return 8.takeIf { data[start + 2].toInt() in listOf(66, 77, 100) }
     }
 
+    /** Parse ISO BMFF AV1CodecConfigurationRecord (av1C) bit depth without guessing. */
+    internal fun av1Depth(data: ByteArray?): Int? {
+        if (data == null || data.size < 4) return null
+        val markerAndVersion = data[0].toInt() and 0xFF
+        if (markerAndVersion != 0x81) return null
+        val flags = data[2].toInt() and 0xFF
+        val highBitdepth = (flags and 0x40) != 0
+        val twelveBit = (flags and 0x20) != 0
+        return when {
+            !highBitdepth -> 8
+            twelveBit -> 12
+            else -> 10
+        }
+    }
+
     fun telemetry(video: MediaFormat, audio: MediaFormat?, logAccepted: Boolean = false): EncoderTelemetry {
         val mime = requireNotNull(video.getString(MediaFormat.KEY_MIME))
         val depth = when (mime) {
             MediaFormat.MIMETYPE_VIDEO_AVC -> avcDepth(video.sequenceData())
+            VideoCodec.AV1.mime -> av1Depth(video.sequenceData())
             else -> runCatching { video.sequence()?.lumaBits }.getOrNull()
         }
         val standard = video.int(MediaFormat.KEY_COLOR_STANDARD)

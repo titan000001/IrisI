@@ -45,9 +45,10 @@ import dev.iris.camera.CameraState
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.ColorProfile
 import dev.iris.camera.LutAsset
+import dev.iris.camera.VideoCodec
 import dev.iris.camera.VideoPipelineMode
 
-private enum class Sheet { PIPELINE }
+private enum class Sheet { PIPELINE, CODEC }
 
 internal data class LutPreviewSession(
     val initialLut: LutAsset?,
@@ -78,8 +79,9 @@ internal fun LutShortcut(state: CameraState, open: () -> Unit) {
         overlay = true,
         enabled = state.setupAvailable,
         highlight = active,
+        icon = IrisIcons.LutGrade,
         badge = badge.takeIf { active },
-        accent = AccentPrimary,
+        accent = if (active) SpectrumWarm else AccentPrimary,
         onClick = open,
     )
 }
@@ -109,6 +111,21 @@ internal fun VideoSourcePills(state: CameraState, send: (CameraIntent) -> Unit) 
                 disabledReason = lockReason ?: "Pipeline unavailable on this lens",
             ) { sheet = Sheet.PIPELINE }
         }
+        val codecs = remember(state.activeLens, option?.pipeline) {
+            state.activeLens?.video?.options.orEmpty()
+                .filter { option == null || it.pipeline == option.pipeline }
+                .map { it.codec }.distinct()
+        }
+        if (option != null && codecs.size > 1) {
+            IrisPillButton(
+                title = "Codec",
+                value = option.codec.label,
+                enabled = idle,
+                highlight = option.codec != VideoCodec.HEVC,
+                accent = AccentPrimary,
+                disabledReason = lockReason ?: "Only one codec for this pipeline",
+            ) { sheet = Sheet.CODEC }
+        }
         val sound = state.activeLens?.video?.audio
         val audio = state.video.settings?.audio
         if (option != null && sound != null && sound.sources.isNotEmpty() && audio != null) {
@@ -121,6 +138,18 @@ internal fun VideoSourcePills(state: CameraState, send: (CameraIntent) -> Unit) 
             if (option != null) PipelineChoices(options, option) { pipeline ->
                 sheet = null
                 if (pipeline != option.pipeline) send(CameraIntent.SetPipeline(pipeline))
+            }
+        }
+    }
+    if (sheet == Sheet.CODEC && option != null) {
+        val codecs = state.activeLens?.video?.options.orEmpty()
+            .filter { it.pipeline == option.pipeline }.map { it.codec }.distinct()
+        PickerDialog("Video format (codec)", { sheet = null }) {
+            codecs.forEach { codec ->
+                Choice(codec.label, codec == option.codec, codec.explanation()) {
+                    sheet = null
+                    if (codec != option.codec) send(CameraIntent.SetCodec(codec))
+                }
             }
         }
     }

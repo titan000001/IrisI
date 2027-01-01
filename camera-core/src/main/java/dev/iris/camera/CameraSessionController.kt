@@ -375,6 +375,10 @@ internal class CaptureBridge(val renderer: RenderEngine? = null) {
     @Volatile var monitoring = MonitoringSettings()
     @Volatile var jpegQuality = 98
     @Volatile var preferRawPreview = true
+    @Volatile var lockAeOnRecord = false
+    @Volatile var lockAfOnRecord = false
+    @Volatile var lockAwbOnRecord = false
+    @Volatile var videoStabilization = VideoStabilizationMode.OFF
     lateinit var histogram: (HistogramData) -> Unit
     private var owner: StillSession? = null
     // Only remember a confirmed DngCreator rejection for this controller lifetime.

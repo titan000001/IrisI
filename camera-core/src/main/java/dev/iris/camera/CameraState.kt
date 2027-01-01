@@ -30,6 +30,10 @@ sealed interface CameraIntent {
     data class SetZebras(val enabled: Boolean) : Monitoring
     data class SetZebraThreshold(val ire: Int) : Monitoring
     data class SetFocusPeaking(val enabled: Boolean) : Monitoring
+    data class SetPeakingColor(val color: PeakingColor) : Monitoring
+    data class SetPeakingSensitivity(val sensitivity: PeakingSensitivity) : Monitoring
+    data class SetScopeMode(val mode: ScopeMode) : Monitoring
+    data class SetFalseColor(val enabled: Boolean) : Monitoring
     data class SetLeveler(val enabled: Boolean) : Monitoring
     data class SetFrameGuide(val guide: FrameGuide) : Monitoring
     data class DeviceLevel(val level: DeviceLevelState?) : Monitoring
@@ -52,6 +56,7 @@ sealed interface CameraIntent {
     data class SetVideoZoom(val factor: Float) : Video
     data class SetLensSelectionLocked(val locked: Boolean) : Video
     data class SetPipeline(val pipeline: VideoPipelineMode) : Video
+    data class SetCodec(val codec: VideoCodec) : Video
     sealed interface Look : CameraIntent
     data class SelectLut(val lut: LutAsset?) : Look
     data class RemoveLut(val lut: LutAsset) : Look
@@ -162,12 +167,44 @@ data class CameraTelemetry(
 enum class CameraPhase { STOPPED, DISCOVERING, WAITING_FOR_SURFACE, OPENING, STREAMING, ERROR }
 
 enum class CameraMode { PHOTO, VIDEO, TIMELAPSE, LIGHT_PAINT }
-enum class FrameGuide { NONE, GRID_3X3, GRID_GOLDEN, CROSSHAIR, RATIO_2_39, RATIO_16_9, RATIO_4_3, RATIO_1_1 }
+enum class FrameGuide { NONE, GRID_3X3, GRID_GOLDEN, GRID_DIAGONAL, CROSSHAIR, RATIO_2_39, RATIO_2_35, RATIO_1_85, RATIO_16_9, RATIO_9_16, RATIO_4_3, RATIO_1_1 }
+enum class PeakingColor(val label: String) { CYAN("Cyan"), GREEN("Green"), RED("Red"), YELLOW("Yellow") }
+enum class PeakingSensitivity(val label: String, val thresholdSquared: Float) {
+    LOW("Low", 0.50f),
+    MEDIUM("Medium", 0.25f),
+    HIGH("High", 0.12f),
+}
+enum class VideoStabilizationMode(val label: String) { OFF("Off"), OIS("Optical (OIS)"), EIS("Electronic (EIS)") }
+enum class ScopeMode(val label: String) { HISTOGRAM("Histogram"), WAVEFORM("Waveform"), PARADE("RGB Parade") }
+enum class VideoCodec(val label: String, val mime: String) {
+    HEVC("HEVC", "video/hevc"),
+    H264("H.264", "video/avc"),
+    AV1("AV1", "video/av01"),
+}
+enum class PinnedShortcut(val label: String) {
+    NONE("None"),
+    GRID("Grid"),
+    PEAKING("Peaking"),
+    ZEBRAS("Zebras"),
+    FALSE_COLOR("False color"),
+    LEVEL("Level"),
+}
 enum class TimelapseProfile { LOG_10BIT, REC_709 }
 enum class LightPaintBlendMode { LIGHTEN, ADDITIVE }
 enum class CreativePhase { IDLE, LOCKING, ACTIVE, PAUSED, SAVING }
 
-data class HistogramData(val luma: List<Float>, val red: List<Float>, val green: List<Float>, val blue: List<Float>)
+data class HistogramData(
+    val luma: List<Float>,
+    val red: List<Float>,
+    val green: List<Float>,
+    val blue: List<Float>,
+    val scopeColumns: Int = 0,
+    val scopeRows: Int = 0,
+    val waveform: List<Float> = emptyList(),
+    val paradeR: List<Float> = emptyList(),
+    val paradeG: List<Float> = emptyList(),
+    val paradeB: List<Float> = emptyList(),
+)
 data class DeviceLevelState(val rollDegrees: Float, val pitchDegrees: Float, val isLevel: Boolean)
 data class MonitoringSettings(
     val showHistogram: Boolean = false,
@@ -176,6 +213,10 @@ data class MonitoringSettings(
     val showFocusPeaking: Boolean = false,
     val showLeveler: Boolean = false,
     val frameGuide: FrameGuide = FrameGuide.NONE,
+    val peakingColor: PeakingColor = PeakingColor.CYAN,
+    val peakingSensitivity: PeakingSensitivity = PeakingSensitivity.MEDIUM,
+    val scopeMode: ScopeMode = ScopeMode.HISTOGRAM,
+    val showFalseColor: Boolean = false,
 )
 
 data class CreativeStatus(
@@ -222,6 +263,7 @@ data class VideoOption(
     val main10: Boolean = profile == ColorProfile.HLG_10BIT,
     val hlgInput: Boolean = false,
 ) {
+    val codec: VideoCodec get() = VideoCodec.entries.firstOrNull { it.mime == mime } ?: VideoCodec.HEVC
     val bitratePresets get() = listOf(20, 35, 50, 75, 100, 125, 150, 200, 250, 300)
         .map { (it * 1_000_000).coerceIn(bitrateRange) }.distinct()
 }
@@ -295,6 +337,8 @@ data class VideoStatus(
     val zoomTarget: Float = 1f,
     /** Prevent accidental lens-strip switches. Digital zoom and manual controls stay live. */
     val lensSelectionLocked: Boolean = false,
+    /** Latest PowerManager thermal status during active video (API 29+), null when idle/unsupported. */
+    val thermalStatus: Int? = null,
 )
 
 enum class CaptureMode { RAW_DNG, CLEAN_JPEG, RAW_BURST }

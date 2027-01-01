@@ -4,7 +4,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import kotlin.math.abs
 
 /** Single microphone producer, single encoder consumer. Never reuse an unconsumed block. */
-internal class PcmBuffer(channels: Int, capacity: Int = 96) {
+internal class PcmBuffer(channels: Int, capacity: Int = 256) {
     class Block(channels: Int) {
         val samples = ShortArray(FRAMES * channels)
         var count = 0

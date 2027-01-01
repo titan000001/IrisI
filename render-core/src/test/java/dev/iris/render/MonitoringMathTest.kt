@@ -47,4 +47,19 @@ class MonitoringMathTest {
         assertEquals(2_000_000_000L, clock.ptsNs(24))
         assertEquals(2_000_000_000L, IntervalClock(5000, 30).ptsNs(30))
     }
+
+    @Test fun waveformAndParadeBinByColumnAndRowWhenRequested() {
+        val rgba = ByteBuffer.wrap(byteArrayOf(
+            -1, 0, 0, -1,   // left pixel: pure red
+            0, 0, -1, -1,   // right pixel: pure blue
+        ))
+        val h = MonitoringMath.histogram(rgba, width = 2, height = 1, includeScopes = true)
+        assertEquals(MonitoringMath.SCOPE_COLUMNS, h.scopeColumns)
+        assertEquals(MonitoringMath.SCOPE_ROWS, h.scopeRows)
+        val grid = MonitoringMath.SCOPE_COLUMNS * MonitoringMath.SCOPE_ROWS
+        assertEquals(grid, h.waveform.size)
+        assertEquals(grid, h.paradeR.size)
+        assertEquals(1f, h.paradeR[15 * MonitoringMath.SCOPE_COLUMNS + 0], 0f)
+        assertEquals(1f, h.paradeB[15 * MonitoringMath.SCOPE_COLUMNS + MonitoringMath.SCOPE_COLUMNS / 2], 0f)
+    }
 }

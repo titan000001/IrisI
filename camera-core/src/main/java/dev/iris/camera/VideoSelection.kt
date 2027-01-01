@@ -13,7 +13,9 @@ internal fun VideoCapabilities.resolve(
     val profile = (intent as? CameraIntent.SetProfile)?.profile ?: old?.profile ?: ColorProfile.REC_709
     val fps = (intent as? CameraIntent.SetFrameRate)?.fps ?: old?.fps ?: 30
     val pipeline = (intent as? CameraIntent.SetPipeline)?.pipeline ?: old?.pipeline ?: VideoPipelineMode.CLEAN_GPU
+    val codec = (intent as? CameraIntent.SetCodec)?.codec ?: old?.codec ?: VideoCodec.HEVC
     val option = options.minWith(compareBy<VideoOption> { it.pipeline != pipeline }
+        .thenBy { it.codec != codec }
         .thenBy { size != null && it.size != size }
         .thenBy { intent is CameraIntent.SetFrameRate && it.fps != fps }
         .thenBy { it.profile != profile }

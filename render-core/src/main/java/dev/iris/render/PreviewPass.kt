@@ -54,8 +54,9 @@ internal class PreviewPass(private val plan: RenderPlan, private val assets: Ass
             Log.i(VERIFY, "GPU preview $settings")
             last = settings
         }
-        val effects = settings.showZebras || settings.showFocusPeaking
-        val sample = settings.showHistogram && sampler.ready(now)
+        val effects = settings.showZebras || settings.showFocusPeaking || settings.showFalseColor
+        val includeScopes = settings.scopeMode != ScopeMode.HISTOGRAM
+        val sample = settings.showHistogram && sampler.ready(now, includeScopes)
         if (paint == null && !effects && !sample) {
             shader.draw(false, lut)
             return
@@ -76,6 +77,16 @@ internal class PreviewPass(private val plan: RenderPlan, private val assets: Ass
         glUniform1i(loc("mirror"), if (paint != null && plan.preview.facing == Facing.FRONT) 1 else 0)
         glUniform1i(loc("topDown"), if (paint != null) 1 else 0)
         glUniform1i(loc("peak"), if (settings.showFocusPeaking) 1 else 0)
+        glUniform1i(loc("falseColor"), if (settings.showFalseColor) 1 else 0)
+        glUniform1i(loc("isHlg"), if (plan.option?.profile == ColorProfile.HLG_10BIT) 1 else 0)
+        glUniform1f(loc("peakThreshold"), settings.peakingSensitivity.thresholdSquared)
+        val (pr, pg, pb) = when (settings.peakingColor) {
+            PeakingColor.CYAN -> Triple(0.0f, 1.0f, 0.68f)
+            PeakingColor.GREEN -> Triple(0.20f, 1.0f, 0.25f)
+            PeakingColor.RED -> Triple(1.0f, 0.22f, 0.22f)
+            PeakingColor.YELLOW -> Triple(1.0f, 0.88f, 0.12f)
+        }
+        glUniform3f(loc("peakColor"), pr, pg, pb)
         glUniform1f(loc("threshold"), if (settings.showZebras)
             MonitoringMath.zebraThreshold(settings.zebraThresholdIre) else 2f)
         glUniform1f(loc("phase"), (now % 500_000_000L) / 500_000_000f)
@@ -104,7 +115,7 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
     }
 
     // Retire the last readback even when this frame can go straight to the display.
-    fun ready(now: Long): Boolean {
+    fun ready(now: Long, includeScopes: Boolean): Boolean {
         if (fence != 0L) {
             when (glClientWaitSync(fence, 0, 0L)) {
                 GL_TIMEOUT_EXPIRED -> return false
@@ -114,14 +125,15 @@ private class HistogramSampler(private val emit: (HistogramData) -> Unit) {
             fence = 0L
             glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[0])
             val pixels = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT) as ByteBuffer
-            val data = MonitoringMath.histogram(pixels)
+            val data = MonitoringMath.histogram(pixels, size.width, size.height, includeScopes)
             val valid = glUnmapBuffer(GL_PIXEL_PACK_BUFFER)
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0)
             if (valid) {
                 emit(data)
                 if (lastLog == 0L || now - lastLog >= 2_000_000_000L) {
                     val sums = listOf(data.luma, data.red, data.green, data.blue).map { it.sum() }
-                    Log.i(VERIFY, "Histogram size=$size sums(YRGB)=$sums occupiedY=" + data.luma.count { it > 0f })
+                    Log.i(VERIFY, "Histogram size=$size sums(YRGB)=$sums occupiedY=" + data.luma.count { it > 0f } +
+                        " scopeCols=${data.scopeColumns}")
                     lastLog = now
                 }
             }

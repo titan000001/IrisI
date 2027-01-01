@@ -159,9 +159,9 @@ internal fun StatusBar(
             .padding(horizontal = 8.dp)
             .irisSurface(
                 fill = ScrimHud,
-                borderColor = if (recording) AccentRecord.copy(alpha = 0.65f) else androidx.compose.ui.graphics.Color.Transparent,
+                borderColor = if (recording) AccentRecord.copy(alpha = 0.55f) else BorderSubtle,
                 cornerRadius = RadiusPill,
-                borderWidth = 1.dp,
+                borderWidth = if (recording) 1.dp else 0.5.dp,
             )
             .clip(CapsuleShape)
             .sizeIn(minHeight = 48.dp),
@@ -194,9 +194,8 @@ internal fun StatusBar(
             Box(Modifier.then(statusAction).sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
             Row(
                 modifier = Modifier
-                    .background(indexDot.copy(alpha = 0.14f), CapsuleShape)
-                    .border(1.dp, indexDot.copy(alpha = 0.55f), CapsuleShape)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                    .background(indexDot.copy(alpha = if (recording) 0.16f else 0.10f), CapsuleShape)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -297,8 +296,8 @@ internal fun LensSelector(state: CameraState, send: (CameraIntent) -> Unit) {
         state.map.lenses.filter { it.routes.isNotEmpty() && it.supportsMode(state.mode, state.gpuAvailable) }.associateBy { it.key }
     }
     if (state.lensPills.isEmpty()) return
-    Row(Modifier.padding(8.dp).background(ScrimHud, CapsuleShape).padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.padding(8.dp).background(ScrimHud, CapsuleShape).border(0.5.dp, BorderSubtle, CapsuleShape).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f, fill = false).horizontalScroll(remember(all, state.mode) { ScrollState(0) }).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (pill in state.lensPills) {

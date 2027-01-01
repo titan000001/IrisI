@@ -2,7 +2,9 @@
 
 Read [the project philosophy](../PROJECT_PHILOSOPHY.md) for product intent and feature design guidance. [The documentation record](checkpoints/2027-01-01-project-philosophy.md) records its scope and validation.
 
-**January 1, 2027 · Release on hold · [Live manual controls and V06–V07](checkpoints/2027-01-01-live-manual-v06.md) · [PERF-01B active recording](checkpoints/2027-01-01-perf01b.md) · [Prior viewfinder measurements](checkpoints/2027-01-01-viewfinder.md)**
+**January 1, 2027 · Release on hold · [Circular Iris handoff & QA checklist](checkpoints/2027-01-01-iris-circular-handoff.md) · [MereFrame-inspired UI redesign](checkpoints/2027-01-01-ui-redesign.md) · [Inspiration options, multi-codec, scopes & Pixel verification](checkpoints/2027-01-01-inspiration-options.md) · [Live manual controls and V06–V07](checkpoints/2027-01-01-live-manual-v06.md) · [PERF-01B active recording](checkpoints/2027-01-01-perf01b.md) · [Prior viewfinder measurements](checkpoints/2027-01-01-viewfinder.md)**
+
+> **Release `1.1.1` (`versionCode=4`):** Branch `testing/1.1.1-apk-inspiration` — signed `app-release.apk` SHA-256 `268979D3AF9D0913A89399D01084C3A25D442BC64C16BC92733DC728A0A13B45` (cert SHA-256 `cbb4e7e4654010930a0ef3ef70d27cff0fa479abaf6ba3c74a8d209563ee17df`, verified via `apksigner` & `:app:lintVitalRelease`). `./gradlew assembleDebug :app:assembleQa testDebugUnitTest` passed (**230/230** JVM tests, 44 suites, `:ui-viewfinder:verifyViewfinderBoundary`). Frozen QA APK `build/device-qa/candidate-E0186BA76361.apk`. See [README.md](../README.md) and [2027-01-01-iris-circular-handoff.md](checkpoints/2027-01-01-iris-circular-handoff.md) for full details and the warm-start `Thermal Status 3–4` endurance caveat.
 
 The January 1 record supersedes the December 31 handoff for viewfinder work. The older camera qualification results below remain open until reproduced on the combined build.
 

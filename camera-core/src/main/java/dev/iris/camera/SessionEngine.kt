@@ -74,6 +74,19 @@ internal class SessionEngine<S : Any>(
         }
         if (initial || value.zebra != old.zebra) monitor(CameraIntent.SetZebraThreshold(value.zebra))
         if (initial || value.guide != old.guide) monitor(CameraIntent.SetFrameGuide(value.guide))
+        if (initial || value.effectivePeakingColor != old.effectivePeakingColor) {
+            monitor(CameraIntent.SetPeakingColor(value.effectivePeakingColor))
+        }
+        if (initial || value.effectivePeakingSensitivity != old.effectivePeakingSensitivity) {
+            monitor(CameraIntent.SetPeakingSensitivity(value.effectivePeakingSensitivity))
+        }
+        if (initial || value.effectiveScopeMode != old.effectiveScopeMode) {
+            monitor(CameraIntent.SetScopeMode(value.effectiveScopeMode))
+        }
+        captures.lockAeOnRecord = value.lockAeOnRecord
+        captures.lockAfOnRecord = value.lockAfOnRecord
+        captures.lockAwbOnRecord = value.lockAwbOnRecord
+        captures.videoStabilization = value.effectiveVideoStabilization
         if (!initial && value.bake != old.bake) look(CameraIntent.SetLutBakeIn(value.bake))
         if (!initial && (value.pipeline != old.pipeline || value.profile != old.profile ||
                 value.bitrate != old.bitrate || value.mic != old.mic || value.rate != old.rate ||
@@ -220,6 +233,10 @@ internal class SessionEngine<S : Any>(
             is CameraIntent.SetZebras -> old.copy(showZebras = intent.enabled)
             is CameraIntent.SetZebraThreshold -> old.copy(zebraThresholdIre = intent.ire.coerceIn(70, 100))
             is CameraIntent.SetFocusPeaking -> old.copy(showFocusPeaking = intent.enabled)
+            is CameraIntent.SetPeakingColor -> old.copy(peakingColor = intent.color)
+            is CameraIntent.SetPeakingSensitivity -> old.copy(peakingSensitivity = intent.sensitivity)
+            is CameraIntent.SetScopeMode -> old.copy(scopeMode = intent.mode)
+            is CameraIntent.SetFalseColor -> old.copy(showFalseColor = intent.enabled)
             is CameraIntent.SetLeveler -> old.copy(showLeveler = intent.enabled)
             is CameraIntent.SetFrameGuide -> old.copy(frameGuide = intent.guide)
         }

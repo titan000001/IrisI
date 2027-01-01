@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -114,8 +115,10 @@ fun CameraAccessRequired(settingsOnly: Boolean, onRequest: () -> Unit) {
 
 @Composable
 fun Viewfinder(state: CameraState, onIntent: (CameraIntent) -> Unit, mediaLoader: MediaPreviewLoader? = null, viewfinderModifier: Modifier = Modifier) {
+    // Suppress actuator haptics while recording video so clicks never leak into the microphone.
+    val hapticsAllowed = state.preferences.haptics && state.video.phase != RecordingPhase.RECORDING
     IrisTheme {
-        CompositionLocalProvider(DialFeedback provides state.preferences.haptics) {
+        CompositionLocalProvider(DialFeedback provides hapticsAllowed) {
             ControlOrientation(state.uiRotationDegrees) { CameraLayout(state, onIntent, mediaLoader, viewfinderModifier) }
         }
     }
@@ -161,6 +164,40 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
             var active by remember(state.selectedKey, state.mode, state.busy && !recordingVideo, state.countdownSec != null) {
                 mutableStateOf<FinderPanel?>(FinderPanel.Telemetry.takeIf { state.telemetryExpanded && state.setupAvailable })
             }
+            val latestMonitoring by rememberUpdatedState(state.monitoring)
+            var autoPeakingActive by remember { mutableStateOf(false) }
+            var autoZebrasActive by remember { mutableStateOf(false) }
+            val focusPanelOpen = state.gpuAvailable && state.preferences.autoPeakingOnFocus && active == FinderPanel.Manual.MF
+            DisposableEffect(focusPanelOpen) {
+                var turnedOn = false
+                if (focusPanelOpen && !latestMonitoring.showFocusPeaking) {
+                    turnedOn = true
+                    autoPeakingActive = true
+                    onIntent(CameraIntent.SetFocusPeaking(true))
+                }
+                onDispose {
+                    if (turnedOn && autoPeakingActive) {
+                        autoPeakingActive = false
+                        onIntent(CameraIntent.SetFocusPeaking(false))
+                    }
+                }
+            }
+            val exposurePanelOpen = state.gpuAvailable && state.preferences.autoZebrasOnExposure &&
+                active in listOf(FinderPanel.Manual.ISO, FinderPanel.Manual.SS, FinderPanel.Manual.EV)
+            DisposableEffect(exposurePanelOpen) {
+                var turnedOn = false
+                if (exposurePanelOpen && !latestMonitoring.showZebras) {
+                    turnedOn = true
+                    autoZebrasActive = true
+                    onIntent(CameraIntent.SetZebras(true))
+                }
+                onDispose {
+                    if (turnedOn && autoZebrasActive) {
+                        autoZebrasActive = false
+                        onIntent(CameraIntent.SetZebras(false))
+                    }
+                }
+            }
             // Preset loading can temporarily block setup. Only explicit actions change the HUD state.
             LaunchedEffect(state.telemetryExpanded, state.setupAvailable) {
                 if (state.telemetryExpanded && state.setupAvailable && active == null) active = FinderPanel.Telemetry
@@ -181,6 +218,8 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
             val dismissCurrent by rememberUpdatedState(dismiss)
             fun dispatch(intent: CameraIntent) {
                 when (intent) {
+                    is CameraIntent.SetFocusPeaking -> autoPeakingActive = false
+                    is CameraIntent.SetZebras -> autoZebrasActive = false
                     CameraIntent.StartRecording -> if (active !is FinderPanel.Manual && active != FinderPanel.Zoom) dismiss()
                     is CameraIntent.SwitchLens, is CameraIntent.SetMode, is CameraIntent.ApplyPreset,
                     is CameraIntent.SetShowAllPhysicalLenses, CameraIntent.RefreshLatestMedia,
@@ -225,6 +264,9 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                 if (showTimingWarning && active != FinderPanel.Telemetry) {
                     add("Video saved · Check audio sync in playback")
                 }
+                if (recordingVideo && active != FinderPanel.Telemetry) {
+                    thermalLabel(state.video.thermalStatus)?.let { add("$it · Device warming up") }
+                }
                 if (video && state.video.settings?.option?.profile == ColorProfile.LOG && state.video.logAccepted != true &&
                     active != FinderPanel.Telemetry && state.phase == CameraPhase.STREAMING) {
                     add(if (state.video.logAccepted == false) "S-Log3 unavailable · choose another profile" else "Waiting for S-Log3 preview")
@@ -264,10 +306,10 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     }
                     if (!previewingLut && (state.liveAdjustments || state.creative.busy)) {
                         Box(Modifier.heightIn(min = 48.dp)) {
-                            ViewfinderTools(state, active, select) {
+                            ViewfinderTools(state, active, select, {
                                 dismiss()
                                 lutPreview = LutPreviewSession(state.activeLut, state.lutBakeIn, state.activeLut)
-                            }
+                            }, ::dispatch)
                         }
                     }
                 }
@@ -343,7 +385,15 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                     Box(Modifier.onSizeChanged { lensHeight = with(density) { it.height.toDp() } }) {
                         val limit = lens.videoZoomLimit
                         if (active == FinderPanel.Zoom && video && limit != null && state.liveAdjustments && !previewingLut) {
-                            VideoZoomDial(limit, state.video.zoomTarget, ::dispatch)
+                            val stops = state.unifiedZoomStops()
+                            VideoZoomDial(
+                                stops = stops,
+                                activeKey = state.selectedKey,
+                                limit = limit,
+                                localFactor = state.video.zoomTarget,
+                                locked = state.video.lensSelectionLocked || state.video.switchingTo != null,
+                                send = ::dispatch,
+                            )
                         } else {
                             AnimatedVisibility(state.liveAdjustments && !previewingLut && active !is FinderPanel.Manual,
                                 enter = fadeIn(), exit = fadeOut()) { LensSelector(state, ::dispatch) }
@@ -413,13 +463,29 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                         Column(Modifier.align(if (video) Alignment.TopStart else Alignment.TopEnd)
                             .then(if (video && state.video.levels.isNotEmpty()) Modifier.fillMaxWidth(.48f) else Modifier),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (zoom) VideoZoomControls(state.video.zoomTarget, state.video.switchingTo == null,
-                                active == FinderPanel.Zoom, { select(FinderPanel.Zoom) }) {
-                                dispatch(CameraIntent.SetVideoZoom(1f))
+                            if (zoom) {
+                                val wider = state.widerLensPill()
+                                val stops = state.unifiedZoomStops()
+                                val displayZoom = effectiveDisplayZoom(stops, state.selectedKey, state.video.zoomTarget)
+                                VideoZoomControls(
+                                    displayZoom = displayZoom,
+                                    localFactor = state.video.zoomTarget,
+                                    enabled = state.video.switchingTo == null,
+                                    expanded = active == FinderPanel.Zoom,
+                                    widerLabel = wider?.label,
+                                    switchWider = wider?.let { pill -> { dispatch(CameraIntent.SwitchLens(pill.key)) } },
+                                    toggle = { select(FinderPanel.Zoom) },
+                                ) {
+                                    dispatch(CameraIntent.SetVideoZoom(1f))
+                                }
                             }
                             if (histogram != null && state.monitoring.showHistogram && state.gpuAvailable && status.isEmpty() &&
                                 state.countdownSec == null && histogramFits) {
-                                LiveHistogram(histogram, Modifier)
+                                LiveScope(histogram, state.monitoring.scopeMode, Modifier) {
+                                    val modes = dev.iris.camera.ScopeMode.entries
+                                    val next = modes[(modes.indexOf(state.monitoring.scopeMode) + 1) % modes.size]
+                                    dispatch(CameraIntent.SetScopeMode(next))
+                                }
                             }
                         }
                         if (video && state.video.levels.isNotEmpty()) {
@@ -615,16 +681,21 @@ internal fun CaptureButton(description: String, enabled: Boolean, stopping: Bool
     val haptics = rememberTactileHaptics()
     val feedback = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val color = if (video) AccentRecord else Color.White
+    val color = if (video) AccentRecord else TextPrimary
+    val ring = if (enabled) color else TextDisabled
+    val pupil = if (stopping) 24.dp else 54.dp
     Box(Modifier.size(80.dp).pressScale(interaction).clip(CircleShape)
         .semantics { contentDescription = description }
         .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
             haptics.bump(feedback)
             onClick()
-        }.padding(2.dp).border(2.5.dp, if (enabled) color else TextDisabled, CircleShape),
+        }
+        .border(1.5.dp, ring.copy(alpha = 0.9f), CircleShape)
+        .padding(5.dp)
+        .border(0.75.dp, ring.copy(alpha = 0.35f), CircleShape),
         contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (stopping) 28.dp else 58.dp)
-            .background(color, if (stopping) RoundedCornerShape(8.dp) else CircleShape))
+        Box(Modifier.size(pupil)
+            .background(if (enabled) color else TextDisabled, if (stopping) RoundedCornerShape(7.dp) else CircleShape))
     }
 }
 

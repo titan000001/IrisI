@@ -126,18 +126,19 @@ internal fun SheetAction(
 
 @Composable
 internal fun IrisPageHeader(title: String, dismiss: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(3.dp, 18.dp).background(AccentPrimary, CapsuleShape))
         Text(title, Modifier.weight(1f).semantics { heading() }, style = SheetTitle, color = TextPrimary)
-        IrisIconButton(IrisIcons.Close, "Close", onClick = dismiss)
+        Box(Modifier.clip(CapsuleShape).background(Surface2)) {
+            IrisIconButton(IrisIcons.Close, "Close", onClick = dismiss)
+        }
     }
 }
 
 @Composable
 internal fun IrisSheetHeader(title: String, dismiss: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.padding(top = 12.dp).size(32.dp, 4.dp).background(BorderStrong, CapsuleShape))
+        Box(Modifier.padding(top = 10.dp, bottom = 2.dp).size(36.dp, 4.dp).background(BorderStrong, CapsuleShape))
         IrisPageHeader(title, dismiss)
     }
 }
@@ -189,17 +190,17 @@ internal fun IrisUtilityPage(title: String, dismiss: () -> Unit, content: @Compo
 internal fun IrisFloatingOverlayDrawer(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(visible, enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
         exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)) {
-        val shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
-        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)
-            .clip(shape).background(ScrimHud).border(1.dp, BorderSubtle, shape).pointerInput(Unit) { detectTapGestures { } }
-            .padding(8.dp), contentAlignment = Alignment.Center) { content() }
+        val shape = RoundedCornerShape(28.dp)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+            .clip(shape).background(ScrimHud).border(0.5.dp, BorderSubtle, shape).pointerInput(Unit) { detectTapGestures { } }
+            .padding(horizontal = 12.dp, vertical = 10.dp), contentAlignment = Alignment.Center) { content() }
     }
 }
 
 @Composable
 internal fun IrisDockedTray(modifier: Modifier = Modifier, manual: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxWidth().clip(SheetSquircle).background(if (manual) ScrimHud else Surface1)
-        .border(1.dp, BorderSubtle, SheetSquircle).navigationBarsPadding()
+        .border(0.5.dp, BorderSubtle, SheetSquircle).navigationBarsPadding()
         .pointerInput(Unit) { detectTapGestures { } }.padding(horizontal = if (manual) 0.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (manual) 0.dp else 4.dp), content = content)
 }

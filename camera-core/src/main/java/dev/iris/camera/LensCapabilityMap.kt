@@ -29,6 +29,7 @@ data class ManualCapabilities(
     val supportsAutoWb: Boolean = false,
     val supportsAeLock: Boolean = false,
     val supportsAfLock: Boolean = false,
+    val supportsAwbLock: Boolean = false,
     val supportsContinuousAf: Boolean = false,
     val supportsAutoAf: Boolean = false,
     val colorTemperatureRange: IntRange? = null,
@@ -86,6 +87,7 @@ data class LensCapabilities(
     val rawPreviewSize: Dimensions? = null,
     /** Maximum digital crop relative to this lens, independent of optical routing. */
     val maxDigitalZoom: Float? = null,
+    val stabilizationModes: Set<VideoStabilizationMode> = setOf(VideoStabilizationMode.OFF),
 ) {
     val videoZoomLimit get() = maxDigitalZoom?.takeIf { it.isFinite() && it > 1f }
     val detents by lazy { ManualDetents.from(this) }
@@ -105,6 +107,7 @@ data class LensCapabilities(
     val supportsManualWb get() = manual.supportsManualWb
     val supportsAeLock get() = manual.supportsAeLock
     val supportsAfLock get() = manual.supportsAfLock
+    val supportsAwbLock get() = manual.supportsAwbLock
     val supportsManualExposure get() = supportsManualSensor && isoRange != null && exposureTimeRangeNs != null
     val supportsEv get() = aeCompensationRange?.let { it.first < it.last } == true &&
         (aeCompensationStep ?: 0f) > 0f
@@ -172,6 +175,7 @@ data class LensCapabilityMap(
                     zoomRatioRange = owner?.zoomRatioRange ?: camera.zoomRatioRange,
                     maxDigitalZoom = camera.maxDigitalZoom ?: camera.zoomRatioRange?.endInclusive,
                     manual = camera.manual,
+                    stabilizationModes = camera.stabilizationModes,
                 )
             }
             // A logical device with inaccessible sub-camera metadata still has its own preview.
@@ -208,6 +212,7 @@ internal data class CameraInfo(
     val flashAvailable: Boolean = false,
     val rawPreviewSize: Dimensions? = null,
     val maxDigitalZoom: Float? = null,
+    val stabilizationModes: Set<VideoStabilizationMode> = setOf(VideoStabilizationMode.OFF),
 ) {
     // A preview budget only. Every candidate must come from the stream configuration map.
     val preview = sizes.filter { it.width > 0 && it.height > 0 }.distinct().sortedWith(

@@ -30,7 +30,7 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
 
     private val audio by lazy { audioManager.discoverAudio() }
     private val cameras = mutableMapOf<String, Streams>()
-    private val encoders = mutableMapOf<Pair<Dimensions, Int>, EncoderChoice?>()
+    private val encoders = mutableMapOf<Triple<Dimensions, Int, VideoCodec>, EncoderChoice?>()
 
     private fun read(id: String) = cameras.getOrPut(id) {
         val c = manager.getCameraCharacteristics(id)
@@ -88,8 +88,8 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
                         (route is LensRoute.LogicalZoomRatio || child.supports(size, it.last)) }
                         .minWithOrNull(compareBy<IntRange> { kotlin.math.abs(it.last - fps) }
                             .thenByDescending { it.first }) ?: continue
-                    val key = size to fps
-                    if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
+                    val key = Triple(size, fps, VideoCodec.HEVC)
+                    if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps, VideoCodec.HEVC)
                     val codec = encoders[key]?.takeIf { it.main10 } ?: continue
                     for (profile in listOf(ColorProfile.LOG, ColorProfile.REC_709)) {
                         options += VideoOption(size, false, fps, profile, codec.name, codec.mime,
@@ -133,17 +133,19 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
         for (range in rates) {
             val fps = range.last
             fun offer(size: Dimensions, input: Dimensions, pipeline: VideoPipelineMode) {
-                val key = size to fps
-                if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps)
-                val codec = encoders[key] ?: return
-                for (profile in EncodedVideoProbe.allowedProfiles(codec.main10)) {
-                    val hlg = profile == ColorProfile.HLG_10BIT
-                    if (hlg && (Build.VERSION.SDK_INT < 33 || !allowsHlg(pipeline,
-                            DynamicRangeProfiles.HLG10 in child.constraints,
-                            DynamicRangeProfiles.HLG10 in parent.constraints))) continue
-                    add(VideoOption(size, false, fps, profile, codec.name, codec.mime, codec.bitrateRange,
-                        route, range, pipeline = pipeline, inputSize = input, main10 = codec.main10,
-                        hlgInput = hlg && pipeline == VideoPipelineMode.CLEAN_GPU))
+                for (videoCodec in VideoCodec.entries) {
+                    val key = Triple(size, fps, videoCodec)
+                    if (key !in encoders) encoders[key] = EncodedVideoProbe.find(size, fps, videoCodec)
+                    val codec = encoders[key] ?: continue
+                    for (profile in EncodedVideoProbe.allowedProfiles(codec.main10)) {
+                        val hlg = profile == ColorProfile.HLG_10BIT
+                        if (hlg && (Build.VERSION.SDK_INT < 33 || !allowsHlg(pipeline,
+                                DynamicRangeProfiles.HLG10 in child.constraints,
+                                DynamicRangeProfiles.HLG10 in parent.constraints))) continue
+                        add(VideoOption(size, false, fps, profile, codec.name, codec.mime, codec.bitrateRange,
+                            route, range, pipeline = pipeline, inputSize = input, main10 = codec.main10,
+                            hlgInput = hlg && pipeline == VideoPipelineMode.CLEAN_GPU))
+                    }
                 }
             }
             for ((size) in EncodedVideoLadder.candidates(clean.toList(), lens.activeArray)) {

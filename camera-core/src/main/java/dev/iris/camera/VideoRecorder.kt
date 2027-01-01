@@ -21,6 +21,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
@@ -42,6 +43,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -73,6 +75,9 @@ internal class VideoRecorder(
         }
         try {
             val format = EncodedVideoProbe.toMediaFormat(settings)
+            val requestedKeys = EncoderFormatAudit.auditedKeys.associateWith { key ->
+                runCatching { format.getInteger(key) }.getOrNull()
+            }.filterValues { it != null }.mapValues { it.value!! }
             Log.i(VERIFY, "Video configure lens=${lens.key} codec=${option.encoderName} format=$format " +
                 "profile=${option.profile} preview=${preview.size} pipeline=${option.pipeline} input=${option.inputSize}")
             video.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -129,7 +134,7 @@ internal class VideoRecorder(
                 try {
                     val clip = publishVideo(context) { fd, filename ->
                         pipeline.lock(angle, orientation, plan.cleanTimestampOffsetNs)
-                        record(fd, filename, settings, session, pipeline, orientation, video, mic)
+                        record(fd, filename, settings, session, pipeline, orientation, video, mic, requestedKeys)
                     }
                     Log.i(VERIFY, "Saved video file=${clip.first} actual=${clip.second}")
                     session.update { it.copy(lastSavedPath = clip.first, actual = clip.second) }
@@ -179,27 +184,34 @@ internal class VideoRecorder(
     private suspend fun record(
         fd: FileDescriptor, filename: String, settings: VideoSettings, session: VideoSession,
         pipeline: Producers, orientation: Int, video: MediaCodec, mic: ProAudioEngine,
+        requestedKeys: Map<String, Int>,
     ): EncoderTelemetry {
         val aac = mic.encoder()
         val option = settings.option
+        val powerManager = if (Build.VERSION.SDK_INT >= 29) context.getSystemService(PowerManager::class.java) else null
         var verified = false
         try {
             val muxer = MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             try {
                 muxer.setOrientationHint(orientation)
-                val tracks = Tracks(video, aac, muxer) { v, a ->
+                val tracks = Tracks(video, aac, muxer, requestedKeys) { v, a ->
                     val output = EncodedVideoInspection.telemetry(v, a, option.profile == ColorProfile.LOG)
                     session.update { it.copy(actual = output) }
                 }
                 pipeline.active.submit(recording = true)
                 pipeline.render.beginRecording()
                 val start = System.nanoTime()
+                var lastThermalNs = 0L
+                var lastThermalStatus: Int? = null
                 Log.i(VERIFY, "Recording file=$filename rotation=$orientation")
-                // The microphone reader continues through slow video frames. Catch up in
-                // bounded batches without starving video output or blocking on AAC input.
+                // The microphone reader continues through slow video frames. Interleave AAC
+                // output draining whenever input queues fill so the reader never saturates.
                 fun captureAudio(endUs: Long = Long.MAX_VALUE, reportLevels: Boolean = true) {
-                    val deadlineNs = System.nanoTime() + if (mic.backlogged) 16_000_000L else 8_000_000L
-                    repeat(8) { batch ->
+                    val deadlineNs = System.nanoTime() + if (mic.backlogged) 20_000_000L else 8_000_000L
+                    val maxBatches = if (mic.backlogged) 48 else 12
+                    var retries = 0
+                    var batch = 0
+                    while (batch < maxBatches) {
                         if (batch > 0) {
                             if (mic.capturedUntilUs >= endUs || System.nanoTime() >= deadlineNs) return
                         }
@@ -208,12 +220,22 @@ internal class VideoRecorder(
                                 it.copy(levels = levels, elapsedMs = (System.nanoTime() - start) / 1_000_000)
                             }
                         }
-                        if (!more) return
+                        if (!more) {
+                            // If PCM blocks are still queued, AAC input is likely full: drain output and retry.
+                            if (mic.backlogged && retries < 3) {
+                                retries++
+                                tracks.drainAudioOnly()
+                                continue
+                            }
+                            return
+                        }
+                        retries = 0
+                        batch++
                     }
                 }
                 fun pump() {
-                    tracks.drain()
                     captureAudio()
+                    tracks.drain()
                 }
                 try {
                     while (!session.stopping && currentCoroutineContext().isActive) {
@@ -224,7 +246,7 @@ internal class VideoRecorder(
                                 val swap = async(Dispatchers.IO) { pipeline.switch(next, start) }
                                 while (!swap.isCompleted) {
                                     pump()
-                                    delay(3)
+                                    if (mic.backlogged) yield() else delay(3)
                                 }
                                 swap.await()
                             }
@@ -232,9 +254,21 @@ internal class VideoRecorder(
                         }
                         pipeline.active.poll()
                         pump()
-                        val elapsed = (System.nanoTime() - start) / 1_000_000
+                        val nowNs = System.nanoTime()
+                        if (powerManager != null && Build.VERSION.SDK_INT >= 29 &&
+                            (lastThermalNs == 0L || nowNs - lastThermalNs >= 1_000_000_000L)
+                        ) {
+                            lastThermalNs = nowNs
+                            val thermal = powerManager.currentThermalStatus
+                            if (thermal != lastThermalStatus) {
+                                lastThermalStatus = thermal
+                                Log.i(VERIFY, "Thermal status=$thermal file=$filename")
+                                session.update { it.copy(thermalStatus = thermal) }
+                            }
+                        }
+                        val elapsed = (nowNs - start) / 1_000_000
                         check(elapsed < 5000 || tracks.started) { "No encoded samples" }
-                        delay(if (mic.backlogged) 1 else 4)
+                        if (mic.backlogged) yield() else delay(4)
                     }
                 } catch (_: CancellationException) {
                     // Activity pause / surface loss. Finalize the current take before releasing the camera.
@@ -246,6 +280,7 @@ internal class VideoRecorder(
                     val gpu = coroutineScope {
                         val final = async(Dispatchers.IO) { pipeline.render.endRecording() }
                         while (!final.isCompleted) {
+                            captureAudio(reportLevels = false)
                             tracks.drain()
                             delay(2)
                         }
@@ -258,11 +293,11 @@ internal class VideoRecorder(
                     tracks.drain()
                     // Camera timestamps describe exposure, while PCM arrives after the HAL buffer delay.
                     val endUs = pipeline.render.lastEncodedNs / 1000 + 1_000_000L / option.fps
-                    withTimeoutOrNull(2500) {
+                    withTimeoutOrNull(5000) {
                         while (mic.capturedUntilUs < endUs) {
                             captureAudio(endUs, reportLevels = false)
                             tracks.drain()
-                            delay(2)
+                            if (mic.backlogged) yield() else delay(2)
                         }
                     }
                     Log.i(VERIFY, "Audio tail deltaUs=${mic.capturedUntilUs - endUs}")
@@ -287,6 +322,7 @@ internal class VideoRecorder(
                 muxer.release()
             }
         } finally {
+            session.update { it.copy(thermalStatus = null) }
             aac.release()
         }
         fd.sync()
@@ -433,7 +469,11 @@ internal class VideoRecorder(
             capabilities[Keys.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES]
                 ?.contains(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON) == true
         private var previous: ManualControls? = null
+        private var previousRaw: ManualControls? = null
         private var recording = false
+        private var recordLockAe = false
+        private var recordLockAf = false
+        private var recordLockAwb = false
         private var mismatchSince = 0L
         private var lastFrame = System.nanoTime()
         private var revision = 0L
@@ -460,7 +500,34 @@ internal class VideoRecorder(
         }
 
         fun submit(recording: Boolean = false) {
-            val next = Manual3AMath.clamp(controls.value.copy(meteringPoint = controls.value.meteringPoint.takeIf { confirmation != null }), lens)
+            val requestedBase = controls.value
+            if (recording && !this.recording) {
+                recordLockAe = captures.lockAeOnRecord && lens.supportsAeLock && !requestedBase.manualExposure
+                recordLockAf = captures.lockAfOnRecord && lens.supportsAfLock && requestedBase.focusDistance == null
+                recordLockAwb = captures.lockAwbOnRecord && lens.supportsAwbLock && requestedBase.whiteBalance == null
+                if (recordLockAe || recordLockAf || recordLockAwb) {
+                    Log.i(VERIFY, "Record locks applied ae=$recordLockAe af=$recordLockAf awb=$recordLockAwb")
+                }
+            } else if (!recording && this.recording) {
+                recordLockAe = false
+                recordLockAf = false
+                recordLockAwb = false
+            } else if (recording && previousRaw != null) {
+                // Honor explicit user overrides mid-take so live controls always win.
+                val prev = previousRaw!!
+                if (requestedBase.aeLocked != prev.aeLocked || requestedBase.manualExposure) recordLockAe = false
+                if (requestedBase.afLocked != prev.afLocked || requestedBase.focusDistance != null) recordLockAf = false
+                if (requestedBase.whiteBalance != null) recordLockAwb = false
+            }
+            val effectiveControls = if (recording) {
+                requestedBase.copy(
+                    aeLocked = requestedBase.aeLocked || (recordLockAe && !requestedBase.manualExposure),
+                    afLocked = requestedBase.afLocked || (recordLockAf && requestedBase.focusDistance == null),
+                )
+            } else requestedBase
+            val next = Manual3AMath.clamp(effectiveControls.copy(meteringPoint = effectiveControls.meteringPoint.takeIf { confirmation != null }), lens)
+            val requestedStab = captures.videoStabilization.takeIf { it in lens.stabilizationModes }
+                ?: VideoStabilizationMode.OFF
             fun request(value: ManualControls): CaptureRequest.Builder? {
                 val b = manual.builder(device, CameraDevice.TEMPLATE_RECORD, value)
                 b.addTarget(target)
@@ -471,6 +538,28 @@ internal class VideoRecorder(
                 // The FPS range can be a session parameter. Keep it stable across
                 // AE transitions; AE_OFF uses the explicit sensor frame duration.
                 b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(option.aeRange.first, option.aeRange.last))
+                if (recording && recordLockAwb && value.whiteBalance == null && lens.supportsAwbLock) {
+                    b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                } else if (lens.supportsAwbLock && CaptureRequest.CONTROL_AWB_LOCK in keys) {
+                    b.set(CaptureRequest.CONTROL_AWB_LOCK, false)
+                }
+                if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE in keys) {
+                    val eisMode = if (requestedStab == VideoStabilizationMode.EIS) {
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    } else {
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                    }
+                    b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, eisMode)
+                }
+                if (CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE in keys) {
+                    // Disable OIS when EIS is active to avoid fighting stabilization loops (MereFrame en1.c pattern).
+                    val oisMode = if (requestedStab == VideoStabilizationMode.OIS) {
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    } else {
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+                    }
+                    b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, oisMode)
+                }
                 edge?.let { b.set(CaptureRequest.EDGE_MODE, it) }
                 noise?.let { b.set(CaptureRequest.NOISE_REDUCTION_MODE, it) }
                 if (shading) b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
@@ -490,6 +579,7 @@ internal class VideoRecorder(
                 camera.captureSingleRequest(builder.build(), executor, callback)
             }
             previous = applied
+            previousRaw = requestedBase
             this.recording = recording
         }
 
@@ -528,9 +618,14 @@ internal class VideoRecorder(
                 val sequence = tag.revision
                 if (sequence > reported) {
                     reported = sequence
+                    val reqStab = captures.videoStabilization.takeIf { it in lens.stabilizationModes }
+                        ?: VideoStabilizationMode.OFF
                     Log.i(VERIFY, "Video TotalCaptureResult revision=$sequence frame=${result.frameNumber} " +
                         "recording=${tag.recording} bound=$bound requestedFps=${option.fps} " +
                         "pipeline=${option.pipeline} requestedEdge=$edge requestedNoise=$noise " +
+                        "requestedStab=$reqStab ois=${metadata[CaptureResult.LENS_OPTICAL_STABILIZATION_MODE]} " +
+                        "eis=${metadata[CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE]} " +
+                        "awbLock=${metadata[CaptureResult.CONTROL_AWB_LOCK]} " +
                         "edge=${metadata[CaptureResult.EDGE_MODE]} noise=${metadata[CaptureResult.NOISE_REDUCTION_MODE]} " +
                         "fpsRange=${result[CaptureResult.CONTROL_AE_TARGET_FPS_RANGE]} " +
                         "frameDurationNs=${result[CaptureResult.SENSOR_FRAME_DURATION]} " +
@@ -541,7 +636,7 @@ internal class VideoRecorder(
             raw?.poll()
             if (finishing || probing) return
             check(System.nanoTime() - lastFrame < 4_000_000_000L) { "No video capture result" }
-            if (controls.value != previous) submit(recording)
+            if (controls.value != previousRaw) submit(recording)
         }
 
         suspend fun stop(tracks: Tracks, captureAudio: () -> Unit) {
@@ -572,6 +667,7 @@ internal class VideoRecorder(
 /** Wait for both output formats and the first video sample. Only startup data needs copying. */
 private class Tracks(
     video: MediaCodec, audio: MediaCodec, private val muxer: MediaMuxer,
+    private val requestedVideoKeys: Map<String, Int>,
     private val report: (MediaFormat, MediaFormat) -> Unit,
 ) {
     private class Track(val name: String, val codec: MediaCodec) {
@@ -598,6 +694,10 @@ private class Tracks(
         drain(sound)
     }
 
+    fun drainAudioOnly() {
+        drain(sound)
+    }
+
     private fun drain(track: Track) {
         val codec = track.codec
         val info = track.info
@@ -608,6 +708,13 @@ private class Tracks(
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val format = codec.outputFormat
                     Log.i(VERIFY, "Encoder MediaFormat $format")
+                    if (track === image) {
+                        val actualKeys = EncoderFormatAudit.auditedKeys.associateWith { key ->
+                            runCatching { format.getInteger(key) }.getOrNull()
+                        }.filterValues { it != null }.mapValues { it.value!! }
+                        val mismatches = EncoderFormatAudit.diff(requestedVideoKeys, actualKeys)
+                        Log.i(VERIFY, "Encoder negotiation ${EncoderFormatAudit.format(mismatches)}")
+                    }
                     check(!started) { "Encoder changed format mid-recording" }
                     track.format = format
                 }

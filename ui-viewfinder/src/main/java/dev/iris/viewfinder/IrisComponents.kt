@@ -44,8 +44,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun Hairline(modifier: Modifier = Modifier, color: Color = BorderSubtle.copy(alpha = 0.7f)) {
-    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(color))
+internal fun Hairline(modifier: Modifier = Modifier, color: Color = BorderSubtle) {
+    Box(modifier.fillMaxWidth().padding(horizontal = 12.dp).height(0.5.dp).background(color))
 }
 
 @Composable
@@ -73,8 +73,12 @@ private fun tactile(onClick: () -> Unit): () -> Unit {
 }
 
 internal fun Modifier.irisChoice(active: Boolean, accent: Color = AccentPrimary, radius: Dp = RadiusControl) =
-    irisSurface(if (active) tonalContainer(accent) else Surface2, if (active) accent else BorderSubtle,
-        radius, if (active) 1.5.dp else 1.dp).clip(RoundedCornerShape(radius))
+    irisSurface(
+        fill = if (active) tonalContainer(accent) else Surface2,
+        borderColor = if (active) accent.copy(alpha = 0.65f) else BorderSubtle,
+        cornerRadius = radius,
+        borderWidth = if (active) 1.dp else 0.5.dp,
+    ).clip(RoundedCornerShape(radius))
 
 @Composable
 internal fun IrisSegmentedTrack(
@@ -82,7 +86,7 @@ internal fun IrisSegmentedTrack(
     fill: Color = Surface1,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Row(modifier.background(fill, CircleShape).padding(3.dp),
+    Row(modifier.background(fill, CircleShape).border(0.5.dp, BorderSubtle, CircleShape).padding(3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp), content = content)
 }
 
@@ -107,16 +111,28 @@ internal fun IrisSegmentItem(
         else -> TextPrimary
     }
     Box(modifier.clip(CapsuleShape)
+        .background(if (selected) Surface3 else Color.Transparent, CapsuleShape)
         .semantics(mergeDescendants = true) {
             contentDescription = description
             if (stateLabel != null) stateDescription = stateLabel
         }.selectable(selected, enabled, role = Role.RadioButton, onClick = tactile(onClick))
         .clearAndSetSemantics { }
         .sizeIn(minWidth = maxOf(48, minWidthDp).dp, minHeight = 48.dp), contentAlignment = Alignment.Center) {
-        if (icon != null) Icon(icon, null, Modifier.orientedIcon().size(18.dp), tint = fg)
-        else Text(label, Modifier.padding(horizontal = if (compact) 4.dp else 12.dp), maxLines = 1, color = fg, style = ChipLabel)
-        if (selected) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp).size(14.dp, 2.dp).background(fg, CircleShape))
-        if (manual) Box(Modifier.align(Alignment.TopCenter).padding(top = 5.dp).size(4.dp).background(AccentManual, CircleShape))
+        if (icon != null && label.isNotEmpty() && compact) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                Icon(icon, null, Modifier.orientedIcon().size(16.dp), tint = fg)
+                Text(label, maxLines = 1, color = fg, style = MicroBadge)
+            }
+        } else if (icon != null) {
+            Icon(icon, null, Modifier.orientedIcon().size(18.dp), tint = fg)
+        } else {
+            Text(label, Modifier.padding(horizontal = if (compact) 6.dp else 12.dp), maxLines = 1, color = fg, style = ChipLabel)
+        }
+        if (manual) Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 8.dp).size(5.dp).background(AccentManual, CircleShape))
     }
 }
 
@@ -175,9 +191,14 @@ internal fun IrisPillButton(
                 .joinToString(" · ")
         }.clickable(enabled, role = Role.Button, onClick = tactile(onClick))
         .clearAndSetSemantics { }
-        .padding(vertical = 4.dp).then(if (overlay) Modifier else Modifier.irisChoice(highlight, accent, RadiusPill))
-        .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+        .padding(vertical = 4.dp)
+        .then(
+            if (overlay) {
+                if (highlight) Modifier.background(accent.copy(alpha = 0.16f), CapsuleShape) else Modifier
+            } else Modifier.irisChoice(highlight, accent, RadiusPill)
+        )
+        .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
         if (icon != null) Icon(icon, null, Modifier.orientedIcon().size(16.dp), tint = fg)
         Text(value, color = fg, style = if (value.any(Char::isDigit)) TelemetryMono else ChipLabel, maxLines = 1)
         if (badge != null) Text(badge, style = MicroBadge, color = if (badge == "10-BIT") AccentManual else fg)
@@ -222,18 +243,19 @@ internal fun IrisRadioRow(
 ) {
     val reason = disabledReason?.takeIf { !enabled }
     val detail = note ?: reason
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusControl))
-        .background(if (selected) accent.copy(alpha = 0.10f) else Color.Transparent)
+    Row(Modifier.fillMaxWidth().clip(CapsuleShape)
+        .background(if (selected) accent.copy(alpha = 0.12f) else Color.Transparent)
         .semantics(mergeDescendants = true) {
             contentDescription = label
             val spoken = listOfNotNull(note, reason).joinToString(" · ")
             if (spoken.isNotEmpty()) stateDescription = spoken
         }
         .selectable(selected, enabled, role = Role.RadioButton, onClick = tactile(onClick))
-        .sizeIn(minHeight = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        .sizeIn(minHeight = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(18.dp).border(1.5.dp, if (selected) accent else TextSecondary, CircleShape), Alignment.Center) {
-            if (selected) Box(Modifier.size(8.dp).background(accent, CircleShape))
+        // Concentric iris-ring radio indicator
+        Box(Modifier.size(20.dp).border(1.5.dp, if (selected) accent else TextSecondary, CircleShape), Alignment.Center) {
+            if (selected) Box(Modifier.size(9.dp).background(accent, CircleShape))
         }
         Column(Modifier.weight(1f)) {
             Text(label, color = if (!enabled) TextDisabled else if (selected) accent else TextPrimary,
@@ -246,9 +268,19 @@ internal fun IrisRadioRow(
 
 @Composable
 internal fun BenchSwitch(checked: Boolean, accent: Color = AccentPrimary) {
-    Box(Modifier.size(46.dp, 26.dp).irisChoice(checked, accent, RadiusPill).padding(horizontal = 4.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
-        Box(Modifier.size(18.dp).background(if (checked) accent else TextSecondary, CircleShape))
+    Box(
+        Modifier
+            .size(48.dp, 28.dp)
+            .clip(CapsuleShape)
+            .background(if (checked) accent else Surface3)
+            .padding(horizontal = 3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .background(if (checked) BgCanvas else TextSecondary, CircleShape),
+        )
     }
 }
 
@@ -286,12 +318,12 @@ internal fun IrisActionButton(
     }
     val foreground = if (enabled) ink else TextDisabled
     Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-        .clip(ControlShape).background(if (enabled) fill else Surface2)
-        .border(if (enabled && (primary || destructive)) 1.5.dp else 1.dp, rim, ControlShape)
+        .clip(CapsuleShape).background(if (enabled) fill else Surface2)
+        .border(if (enabled && (primary || destructive)) 1.5.dp else 1.dp, rim, CapsuleShape)
         .semantics(mergeDescendants = true) { contentDescription = description }
         .clickable(enabled, role = Role.Button, onClick = tactile(onClick))
         .clearAndSetSemantics { }
-        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 4.dp),
+        .padding(horizontal = if (compact) 8.dp else 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         if (icon != null && (!compact || LocalDensity.current.fontScale <= 1.3f)) {
             Icon(icon, null, Modifier.padding(end = 4.dp).orientedIcon().size(16.dp), tint = foreground)

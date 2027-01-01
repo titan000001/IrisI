@@ -111,14 +111,22 @@ internal fun ManualStrip(
                         Tab.WB -> controls.whiteBalance != null
                         Tab.EV -> controls.evSteps != 0
                     }
+                    val tabIcon = when (tab) {
+                        Tab.ISO -> IrisIcons.IsoBadge
+                        Tab.SS -> IrisIcons.ShutterDial
+                        Tab.MF -> IrisIcons.FocusPeaking
+                        Tab.WB -> IrisIcons.WbSun
+                        Tab.EV -> IrisIcons.EvBadge
+                    }
                     IrisSegmentItem(
                         label = tab.name,
+                        icon = tabIcon,
                         description = purpose,
                         stateLabel = if (tab == Tab.SS) shutterTab(controls.exposureTimeNs, capture?.exposureTimeNs) else null,
                         modifier = Modifier.weight(1f),
                         selected = tab == active,
                         enabled = tab != Tab.EV || !controls.manualExposure,
-                        minWidthDp = 46,
+                        minWidthDp = 48,
                         compact = true,
                         manual = manual,
                     ) { select(tab) }
@@ -135,7 +143,7 @@ internal fun ManualStrip(
                         else -> "AF"
                     }
                     IrisSegmentItem(
-                        label = if (modes == "AE/AF") "LCK" else modes,
+                        label = if (modes == "AE/AF") "LOCK" else modes,
                         enabled = isLockAvailable,
                         description = "$modes lock",
                         stateLabel = when {

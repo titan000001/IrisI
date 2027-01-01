@@ -79,6 +79,7 @@ class CameraDiscovery(private val manager: CameraManager, private val audioManag
             zoomRatioRange = zoom,
             maxDigitalZoom = chars[Keys.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM]?.takeIf { it.isFinite() && it >= 1f },
             manual = chars.manualCapabilities(capabilities),
+            stabilizationModes = chars.discoverStabilizationModes(),
         )
     } catch (error: Exception) {
         Log.w(VERIFY, "Cannot read camera characteristics for id=$id", error)
@@ -140,7 +141,27 @@ private fun Keys.manualCapabilities(capabilities: Set<Int>): ManualCapabilities 
         supportsAutoWb = Keys.CONTROL_AWB_MODE_AUTO in awb && CaptureRequest.CONTROL_AWB_MODE in keys,
         supportsAeLock = get(Keys.CONTROL_AE_LOCK_AVAILABLE) == true && CaptureRequest.CONTROL_AE_LOCK in keys,
         supportsAfLock = trigger,
+        supportsAwbLock = get(Keys.CONTROL_AWB_LOCK_AVAILABLE) == true && CaptureRequest.CONTROL_AWB_LOCK in keys,
         supportsContinuousAf = continuous,
         supportsAutoAf = auto,
     )
+}
+
+internal fun android.hardware.camera2.CameraCharacteristics.discoverStabilizationModes(): Set<VideoStabilizationMode> {
+    val keys = availableCaptureRequestKeys
+    return buildSet {
+        add(VideoStabilizationMode.OFF)
+        if (CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE in keys &&
+            get(Keys.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                ?.contains(Keys.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+        ) {
+            add(VideoStabilizationMode.OIS)
+        }
+        if (CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE in keys &&
+            get(Keys.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?.contains(Keys.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
+        ) {
+            add(VideoStabilizationMode.EIS)
+        }
+    }
 }

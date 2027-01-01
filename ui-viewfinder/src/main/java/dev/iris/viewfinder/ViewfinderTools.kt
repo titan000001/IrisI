@@ -34,6 +34,7 @@ import dev.iris.camera.CameraState
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.FrameGuide
 import dev.iris.camera.LightPaintBlendMode
+import dev.iris.camera.PinnedShortcut
 import dev.iris.camera.RecordingPhase
 import dev.iris.camera.TimelapseProfile
 import dev.iris.camera.VideoPipelineMode
@@ -69,6 +70,8 @@ internal fun CameraState.formatSummary(): String? = when (mode) {
     CameraMode.LIGHT_PAINT -> if (creative.lightPaintBlendMode == LightPaintBlendMode.LIGHTEN) "Lighten" else "Additive"
 }
 
+private data class Quad(val label: String, val active: Boolean, val visible: Boolean, val onClick: () -> Unit)
+
 internal fun Modifier.horizontalScrollFade(scrollState: ScrollState, fadeColor: Color, fadeWidth: Dp = 20.dp) = drawWithContent {
     drawContent()
     val width = minOf(fadeWidth.toPx(), size.width / 2)
@@ -89,6 +92,7 @@ internal fun ViewfinderTools(
     active: FinderPanel?,
     select: (FinderPanel) -> Unit,
     openLut: () -> Unit,
+    send: (CameraIntent) -> Unit = {},
 ) {
     val lens = state.activeLens ?: return
     val photo = state.mode == CameraMode.PHOTO
@@ -106,8 +110,42 @@ internal fun ViewfinderTools(
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IrisPillButton("Monitoring tools", "TOOLS", true, active == FinderPanel.Monitor, overlay = true) {
+            IrisPillButton(
+                title = "Monitoring tools",
+                value = "TOOLS",
+                enabled = true,
+                highlight = active == FinderPanel.Monitor,
+                icon = IrisIcons.Histogram,
+                overlay = true,
+            ) {
                 select(FinderPanel.Monitor)
+            }
+            val pin = state.preferences.effectivePinnedShortcut
+            if (pin != PinnedShortcut.NONE) {
+                val (pinValue, pinActive, pinVisible, pinAction) = when (pin) {
+                    PinnedShortcut.GRID -> Quad("GRID", state.monitoring.frameGuide != FrameGuide.NONE, true) {
+                        val next = if (state.monitoring.frameGuide == FrameGuide.NONE) FrameGuide.GRID_3X3 else FrameGuide.NONE
+                        send(CameraIntent.SetFrameGuide(next))
+                    }
+                    PinnedShortcut.PEAKING -> Quad("PEAK", state.monitoring.showFocusPeaking, state.gpuAvailable) {
+                        send(CameraIntent.SetFocusPeaking(!state.monitoring.showFocusPeaking))
+                    }
+                    PinnedShortcut.ZEBRAS -> Quad("ZEBRA", state.monitoring.showZebras, state.gpuAvailable) {
+                        send(CameraIntent.SetZebras(!state.monitoring.showZebras))
+                    }
+                    PinnedShortcut.FALSE_COLOR -> Quad("FALSE", state.monitoring.showFalseColor, state.gpuAvailable) {
+                        send(CameraIntent.SetFalseColor(!state.monitoring.showFalseColor))
+                    }
+                    PinnedShortcut.LEVEL -> Quad("LVL", state.monitoring.showLeveler, state.deviceLevel != null) {
+                        send(CameraIntent.SetLeveler(!state.monitoring.showLeveler))
+                    }
+                    PinnedShortcut.NONE -> Quad("", false, false) {}
+                }
+                if (pinVisible) {
+                    IrisPillButton("Pinned shortcut: ${pin.label}", pinValue, true, pinActive, overlay = true) {
+                        pinAction()
+                    }
+                }
             }
             if (state.setupAvailable) {
                 if (format != null) {
@@ -118,13 +156,41 @@ internal fun ViewfinderTools(
                         CameraMode.LIGHT_PAINT -> "Light painting blend"
                     }
                     val editable = !photo || stills.size > 1 || state.capture.mode == CaptureMode.RAW_BURST
-                    IrisPillButton(label, format, editable && (state.phase == CameraPhase.STREAMING || state.phase == CameraPhase.ERROR),
-                        active == FinderPanel.Format, overlay = true) { select(FinderPanel.Format) }
+                    val formatProfile = state.video.settings?.option?.profile.takeIf { video }
+                    val formatAccent = when (formatProfile) {
+                        dev.iris.camera.ColorProfile.LOG -> AccentManual
+                        dev.iris.camera.ColorProfile.HLG_10BIT -> AccentPrimary
+                        else -> AccentPrimary
+                    }
+                    val formatHighlight = active == FinderPanel.Format || (video && formatProfile != null && formatProfile != dev.iris.camera.ColorProfile.REC_709)
+                    IrisPillButton(
+                        title = label,
+                        value = format,
+                        enabled = editable && (state.phase == CameraPhase.STREAMING || state.phase == CameraPhase.ERROR),
+                        highlight = formatHighlight,
+                        accent = formatAccent,
+                        overlay = true,
+                    ) { select(FinderPanel.Format) }
                 }
                 if (photo && stills.isNotEmpty()) PhotoTimer(state, active == FinderPanel.Timer) { select(FinderPanel.Timer) }
                 if (video && state.video.settings != null) {
-                    val source = if (state.video.settings?.option?.pipeline == VideoPipelineMode.RAW_ISP) "RAW ISP" else "Clean"
-                    IrisPillButton("Pipeline and audio", source, true, active == FinderPanel.Source, overlay = true) {
+                    val option = state.video.settings?.option
+                    val isRaw = option?.pipeline == VideoPipelineMode.RAW_ISP
+                    val source = when {
+                        isRaw -> "RAW"
+                        option?.main10 == true -> "10-bit"
+                        else -> "8-bit"
+                    }
+                    IrisPillButton(
+                        title = "Pipeline and audio",
+                        value = source,
+                        enabled = true,
+                        highlight = isRaw || active == FinderPanel.Source,
+                        icon = if (isRaw) IrisIcons.RawSensor else IrisIcons.Aperture,
+                        badge = if (isRaw && option?.main10 == true) "10b" else null,
+                        accent = if (isRaw) AccentManual else AccentPrimary,
+                        overlay = true,
+                    ) {
                         select(FinderPanel.Source)
                     }
                 }

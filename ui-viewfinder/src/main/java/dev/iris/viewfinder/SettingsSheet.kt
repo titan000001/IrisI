@@ -36,14 +36,19 @@ import dev.iris.camera.CameraState
 import dev.iris.camera.CaptureMode
 import dev.iris.camera.FrameGuide
 import dev.iris.camera.MicSource
+import dev.iris.camera.PeakingColor
+import dev.iris.camera.PeakingSensitivity
+import dev.iris.camera.PinnedShortcut
+import dev.iris.camera.ScopeMode
+import dev.iris.camera.VideoStabilizationMode
 import dev.iris.camera.VolumeKeyMode
 import java.util.Locale
 
 @Composable
 private fun SectionCard(index: String, title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).semantics { heading() },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).semantics { heading() },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -59,35 +64,43 @@ private fun SectionCard(index: String, title: String, content: @Composable Colum
                 .irisSurface(
                     fill = Surface1,
                     borderColor = BorderSubtle,
-                    cornerRadius = RadiusControl,
+                    cornerRadius = 24.dp,
+                    borderWidth = 0.5.dp,
                 )
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             content = content,
         )
     }
 }
 
 @Composable
-private fun SettingRow(label: String, action: Modifier, boundValue: Boolean = false, value: @Composable () -> Unit) {
+private fun SettingRow(
+    label: String,
+    action: Modifier,
+    boundValue: Boolean = false,
+    subtitle: String? = null,
+    value: @Composable () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = label }.then(action)
-            .heightIn(min = 50.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+            .heightIn(min = 52.dp).padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f),
-            style = BodyRow.copy(color = TextPrimary),
-        )
-        if (boundValue) Box(Modifier.weight(0.86f), contentAlignment = Alignment.CenterEnd) { value() }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = label, style = BodyRow.copy(color = TextPrimary))
+            if (subtitle != null) {
+                Text(text = subtitle, style = ChipLabel.copy(color = TextSecondary))
+            }
+        }
+        if (boundValue) Box(Modifier.weight(0.78f), contentAlignment = Alignment.CenterEnd) { value() }
         else value()
     }
 }
 
 @Composable
-private fun Toggle(label: String, value: Boolean, set: (Boolean) -> Unit) {
-    SettingRow(label, Modifier.toggleable(value, role = Role.Switch, onValueChange = set)) {
+private fun Toggle(label: String, value: Boolean, subtitle: String? = null, set: (Boolean) -> Unit) {
+    SettingRow(label, Modifier.toggleable(value, role = Role.Switch, onValueChange = set), subtitle = subtitle) {
         BenchSwitch(checked = value)
     }
 }
@@ -198,16 +211,24 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                         val option = defaults.option
                         val choices = video.filter { it.pipeline == option.pipeline }
                         RowDivider()
-                        ValuePicker("Default video pipeline", option.pipeline.displayName(option.main10)) { close ->
+                        ValuePicker("Default video mode", option.pipeline.displayName(option.main10)) { close ->
                             PipelineChoices(video, option) { close(); save(s.copy(pipeline = it)) }
                         }
                         RowDivider()
-                        ValuePicker("Default color profile", option.profile.label()) { close ->
+                        ValuePicker("Default color look", option.profile.label()) { close ->
                             ProfileChoices(choices.map { it.profile }, option.profile) { close(); save(s.copy(profile = it)) }
                         }
                         RowDivider()
-                        ValuePicker("Default video bitrate", defaults.bitrate.mbps()) { close ->
+                        ValuePicker("Default video quality", defaults.bitrate.mbps()) { close ->
                             BitratePicker(option, defaults.bitrate) { close(); save(s.copy(bitrate = it)) }
+                        }
+                        if (lens.stabilizationModes.size > 1) {
+                            RowDivider()
+                            val stabOptions = VideoStabilizationMode.entries.filter { it in lens.stabilizationModes }
+                            val currentStab = s.effectiveVideoStabilization.takeIf { it in stabOptions } ?: VideoStabilizationMode.OFF
+                            Select("Video stabilization", currentStab, stabOptions, VideoStabilizationMode::label) {
+                                save(s.copy(videoStabilization = it))
+                            }
                         }
                     }
                 }
@@ -221,6 +242,25 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                     }
                     RowDivider()
                     Toggle("Keep screen on in viewfinder", s.keepAwake) { save(s.copy(keepAwake = it)) }
+                    if (lens.supportsAeLock) {
+                        RowDivider()
+                        Toggle("Lock exposure on record", s.lockAeOnRecord,
+                            "Holds auto exposure steady once recording starts") { save(s.copy(lockAeOnRecord = it)) }
+                    }
+                    if (lens.supportsAfLock) {
+                        RowDivider()
+                        Toggle("Lock focus on record", s.lockAfOnRecord,
+                            "Holds focus steady once recording starts") { save(s.copy(lockAfOnRecord = it)) }
+                    }
+                    if (lens.supportsAwbLock) {
+                        RowDivider()
+                        Toggle("Lock white balance on record", s.lockAwbOnRecord,
+                            "Prevents color temperature shifts mid-take") { save(s.copy(lockAwbOnRecord = it)) }
+                    }
+                    RowDivider()
+                    Select("Pinned HUD shortcut", s.effectivePinnedShortcut, PinnedShortcut.entries, PinnedShortcut::label) {
+                        save(s.copy(pinnedShortcut = it))
+                    }
                 }
             }
             item("section3") {
@@ -238,6 +278,24 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                             NumericDialSheet("Default zebra threshold", 70..100, s.zebra, " IRE", close) {
                                 save(s.copy(zebra = it))
                             }
+                        }
+                        RowDivider()
+                        Select("Focus peaking color", s.effectivePeakingColor, PeakingColor.entries, PeakingColor::label) {
+                            save(s.copy(peakingColor = it))
+                        }
+                        RowDivider()
+                        Select("Focus peaking sensitivity", s.effectivePeakingSensitivity, PeakingSensitivity.entries, PeakingSensitivity::label) {
+                            save(s.copy(peakingSensitivity = it))
+                        }
+                        RowDivider()
+                        Toggle("Auto peaking while focusing", s.autoPeakingOnFocus,
+                            "Turns on peaking only while adjusting MF") { save(s.copy(autoPeakingOnFocus = it)) }
+                        RowDivider()
+                        Toggle("Auto zebras on exposure", s.autoZebrasOnExposure,
+                            "Shows highlight stripes while dialing ISO, shutter or EV") { save(s.copy(autoZebrasOnExposure = it)) }
+                        RowDivider()
+                        Select("Default scope mode", s.effectiveScopeMode, ScopeMode.entries, ScopeMode::label) {
+                            save(s.copy(scopeMode = it))
                         }
                         RowDivider()
                     }
@@ -279,16 +337,17 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
             item("section5") {
                 if (defaults != null) {
                     val audio = caps.audio
-                    SectionCard("05", "Pro audio") {
-                        Select("Microphone", defaults.audio.source, audio.sources, MicSource::label) { save(s.copy(mic = it)) }
+                    SectionCard("05", "Audio") {
+                        Select("Microphone mode", defaults.audio.source, audio.sources, MicSource::label) { save(s.copy(mic = it)) }
                         RowDivider()
                         PreferredInputSettings(audio, s, defaults.audio.sampleRate, ::save)
                         RowDivider()
-                        Select("Audio bitrate", defaults.audio.bitrate, audio.bitrates.sorted(), Int::kbps) { save(s.copy(audioBitrate = it)) }
+                        Select("Audio quality", defaults.audio.bitrate, audio.bitrates.sorted(), Int::kbps) { save(s.copy(audioBitrate = it)) }
                     }
                 }
             }
             item("section6") {
+                var diagOpen by remember { mutableStateOf(false) }
                 SectionCard("06", "Hardware diagnostics") {
                     state.map.lenses.forEachIndexed { idx, item ->
                         if (idx > 0) RowDivider()
@@ -306,6 +365,36 @@ internal fun SettingsSheet(state: CameraState, send: (CameraIntent) -> Unit, dis
                             style = TelemetryMono.copy(
                                 color = if (lens.key == item.key) AccentPrimary else TextSecondary,
                             ),
+                        )
+                    }
+                    RowDivider()
+                    SettingRow("Check cameras & video speeds", Modifier.clickable(role = Role.Button) { diagOpen = true }) {
+                        Icon(IrisIcons.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+                if (diagOpen) IrisModalBottomSheet("Camera diagnostic (read-only)", { diagOpen = false }) {
+                    Text(
+                        "Discovered capabilities and hardware encoder routes. Saves nothing.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary),
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    state.map.lenses.forEachIndexed { idx, item ->
+                        if (idx > 0) RowDivider()
+                        val id = item.physicalId ?: item.key
+                        val codecs = item.video.options.map { it.codec.label }.distinct().joinToString("/").ifEmpty { "None" }
+                        val maxOpt = item.video.options.maxByOrNull { it.size.width.toLong() * it.size.height * it.fps }
+                        val topSpeed = maxOpt?.let { "${it.size.width}×${it.size.height} ${it.fps}p${if (it.openGate) " OG" else ""}" } ?: "No video"
+                        val stab = item.stabilizationModes.joinToString("/") { it.name }
+                        val locks = buildList {
+                            if (item.supportsAeLock) add("AE")
+                            if (item.supportsAfLock) add("AF")
+                            if (item.supportsAwbLock) add("AWB")
+                        }.joinToString("/").ifEmpty { "None" }
+                        val rawInfo = if (item.rawSensorSupported) "RAW yes (${item.rawVideoSizes.maxByOrNull { it.width.toLong() * it.height }?.let { "${it.width}×${it.height}" } ?: "stills"})" else "RAW no"
+                        Text(
+                            "${item.facing} · ID $id\nTop: $topSpeed · Codecs: $codecs\n$rawInfo · Stab: $stab · Locks: $locks",
+                            style = TelemetryMono.copy(color = TextPrimary),
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
                     }
                 }

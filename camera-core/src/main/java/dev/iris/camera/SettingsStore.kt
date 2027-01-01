@@ -38,15 +38,40 @@ data class AppSettings(
     val volumeKeyMode: VolumeKeyMode? = null,
     val preferRawPreview: Boolean = true,
     val preferredAudioInput: String? = null,
+    val peakingColor: PeakingColor? = null,
+    val peakingSensitivity: PeakingSensitivity? = null,
+    val autoPeakingOnFocus: Boolean = false,
+    val autoZebrasOnExposure: Boolean = false,
+    val lockAeOnRecord: Boolean = false,
+    val lockAfOnRecord: Boolean = false,
+    val lockAwbOnRecord: Boolean = false,
+    val videoStabilization: VideoStabilizationMode? = null,
+    val scopeMode: ScopeMode? = null,
+    val pinnedShortcut: PinnedShortcut? = null,
 ) {
     val effectiveVolumeKeyMode: VolumeKeyMode
         get() = volumeKeyMode ?: if (volumeShutter) VolumeKeyMode.SHUTTER else VolumeKeyMode.SYSTEM
+    val effectivePeakingColor: PeakingColor
+        get() = peakingColor ?: PeakingColor.CYAN
+    val effectivePeakingSensitivity: PeakingSensitivity
+        get() = peakingSensitivity ?: PeakingSensitivity.MEDIUM
+    val effectiveVideoStabilization: VideoStabilizationMode
+        get() = videoStabilization ?: VideoStabilizationMode.OFF
+    val effectiveScopeMode: ScopeMode
+        get() = scopeMode ?: ScopeMode.HISTOGRAM
+    val effectivePinnedShortcut: PinnedShortcut
+        get() = pinnedShortcut ?: PinnedShortcut.NONE
 
     internal fun valid() = mode in listOf(CameraMode.PHOTO, CameraMode.VIDEO) && still in CaptureMode.entries &&
         pipeline in VideoPipelineMode.entries && profile in ColorProfile.entries && bitrate > 0 &&
         zebra in 70..100 && guide in FrameGuide.entries && mic in MicSource.entries &&
         rate in listOf(44_100, 48_000) && audioBitrate in 128_000..320_000 &&
-        selfTimerSec in listOf(0, 2, 5, 10) && jpegQuality in 85..100
+        selfTimerSec in listOf(0, 2, 5, 10) && jpegQuality in 85..100 &&
+        (peakingColor == null || peakingColor in PeakingColor.entries) &&
+        (peakingSensitivity == null || peakingSensitivity in PeakingSensitivity.entries) &&
+        (videoStabilization == null || videoStabilization in VideoStabilizationMode.entries) &&
+        (scopeMode == null || scopeMode in ScopeMode.entries) &&
+        (pinnedShortcut == null || pinnedShortcut in PinnedShortcut.entries)
 
     /** Resolve defaults for this lens without overwriting preferences for other lenses. */
     fun videoFor(caps: VideoCapabilities): VideoSettings? {
