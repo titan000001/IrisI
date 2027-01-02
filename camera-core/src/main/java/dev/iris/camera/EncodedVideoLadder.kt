@@ -6,7 +6,7 @@ internal object EncodedVideoLadder {
             it.width % 2 == 0 && it.height % 2 == 0 &&
                 (VideoCrop.native(it, sensor) || VideoCrop.wide(it))
         }.sortedByDescending { it.area }
-        val gate = streams.firstOrNull { VideoCrop.native(it, sensor) }
-        return streams.map { VideoResolution(it, it == gate) }
+        // Expose every full-sensor-aspect size as Open Gate (e.g. 2560×1920, 1920×1440, 1440×1080, 960×720).
+        return streams.map { VideoResolution(it, VideoCrop.native(it, sensor)) }
     }
 }

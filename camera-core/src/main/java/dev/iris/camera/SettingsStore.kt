@@ -48,6 +48,7 @@ data class AppSettings(
     val videoStabilization: VideoStabilizationMode? = null,
     val scopeMode: ScopeMode? = null,
     val pinnedShortcut: PinnedShortcut? = null,
+    val favoriteLutIds: Set<String>? = null,
 ) {
     val effectiveVolumeKeyMode: VolumeKeyMode
         get() = volumeKeyMode ?: if (volumeShutter) VolumeKeyMode.SHUTTER else VolumeKeyMode.SYSTEM
@@ -61,6 +62,8 @@ data class AppSettings(
         get() = scopeMode ?: ScopeMode.HISTOGRAM
     val effectivePinnedShortcut: PinnedShortcut
         get() = pinnedShortcut ?: PinnedShortcut.NONE
+    val effectiveFavoriteLutIds: Set<String>
+        get() = favoriteLutIds.orEmpty()
 
     internal fun valid() = mode in listOf(CameraMode.PHOTO, CameraMode.VIDEO) && still in CaptureMode.entries &&
         pipeline in VideoPipelineMode.entries && profile in ColorProfile.entries && bitrate > 0 &&

@@ -5,12 +5,24 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -315,6 +327,13 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                 }
             }
             Box(overlayStage.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.phase == CameraPhase.OPENING || state.phase == CameraPhase.WAITING_FOR_SURFACE,
+                    enter = fadeIn(tween(120, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(260, easing = FastOutSlowInEasing)),
+                ) {
+                    Box(Modifier.fillMaxSize().background(BgCanvas.copy(alpha = 0.42f)))
+                }
                 if (status.isNotBlank()) {
                     Box(
                         modifier = Modifier
@@ -384,19 +403,34 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                 Box(overlayStage, contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.onSizeChanged { lensHeight = with(density) { it.height.toDp() } }) {
                         val limit = lens.videoZoomLimit
-                        if (active == FinderPanel.Zoom && video && limit != null && state.liveAdjustments && !previewingLut) {
-                            val stops = state.unifiedZoomStops()
-                            VideoZoomDial(
-                                stops = stops,
-                                activeKey = state.selectedKey,
-                                limit = limit,
-                                localFactor = state.video.zoomTarget,
-                                locked = state.video.lensSelectionLocked || state.video.switchingTo != null,
-                                send = ::dispatch,
-                            )
-                        } else {
-                            AnimatedVisibility(state.liveAdjustments && !previewingLut && active !is FinderPanel.Manual,
-                                enter = fadeIn(), exit = fadeOut()) { LensSelector(state, ::dispatch) }
+                        val showZoomDial = active == FinderPanel.Zoom && video && limit != null && state.liveAdjustments && !previewingLut
+                        AnimatedContent(
+                            targetState = showZoomDial,
+                            transitionSpec = {
+                                (fadeIn(tween(190, easing = FastOutSlowInEasing)) + slideInVertically(tween(200)) { it / 4 }) togetherWith
+                                    (fadeOut(tween(140)) + slideOutVertically(tween(150)) { it / 4 })
+                            },
+                            label = "zoomOrLens",
+                        ) { zoomMode ->
+                            if (zoomMode && limit != null) {
+                                val stops = state.unifiedZoomStops()
+                                val halRange = state.continuousHalZoomRange()
+                                VideoZoomDial(
+                                    stops = stops,
+                                    activeKey = state.selectedKey,
+                                    limit = limit,
+                                    localFactor = state.video.zoomTarget,
+                                    locked = state.video.lensSelectionLocked || state.video.switchingTo != null,
+                                    halRange = halRange,
+                                    send = ::dispatch,
+                                )
+                            } else {
+                                AnimatedVisibility(
+                                    state.liveAdjustments && !previewingLut && active !is FinderPanel.Manual,
+                                    enter = fadeIn(tween(190)) + slideInVertically(tween(200)) { it / 5 },
+                                    exit = fadeOut(tween(140)),
+                                ) { LensSelector(state, ::dispatch) }
+                            }
                         }
                     }
                 }
@@ -428,6 +462,11 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                         onToggleBake = { bake ->
                             lutPreview = activeSession.copy(selectedBake = bake)
                             onIntent(CameraIntent.SetLutBakeIn(bake))
+                        },
+                        onToggleFavorite = { lut ->
+                            val current = state.preferences.effectiveFavoriteLutIds
+                            val next = if (lut.id in current) current - lut.id else current + lut.id
+                            onIntent(CameraIntent.SaveSettings(state.preferences.copy(favoriteLutIds = next)))
                         },
                         onImportSingle = {
                             cancelPreview()
@@ -463,15 +502,21 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                         Column(Modifier.align(if (video) Alignment.TopStart else Alignment.TopEnd)
                             .then(if (video && state.video.levels.isNotEmpty()) Modifier.fillMaxWidth(.48f) else Modifier),
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (zoom) {
+                            AnimatedVisibility(
+                                visible = zoom,
+                                enter = fadeIn(tween(200)) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 4 },
+                                exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { -it / 4 },
+                            ) {
                                 val wider = state.widerLensPill()
                                 val stops = state.unifiedZoomStops()
-                                val displayZoom = effectiveDisplayZoom(stops, state.selectedKey, state.video.zoomTarget)
+                                val halRange = state.continuousHalZoomRange()
+                                val displayZoom = effectiveDisplayZoom(stops, state.selectedKey, state.video.zoomTarget, halRange)
                                 VideoZoomControls(
                                     displayZoom = displayZoom,
                                     localFactor = state.video.zoomTarget,
                                     enabled = state.video.switchingTo == null,
                                     expanded = active == FinderPanel.Zoom,
+                                    halMode = halRange != null,
                                     widerLabel = wider?.label,
                                     switchWider = wider?.let { pill -> { dispatch(CameraIntent.SwitchLens(pill.key)) } },
                                     toggle = { select(FinderPanel.Zoom) },
@@ -489,8 +534,12 @@ private fun CameraLayout(state: CameraState, onIntent: (CameraIntent) -> Unit, m
                             }
                         }
                         if (video && state.video.levels.isNotEmpty()) {
-                            androidx.compose.animation.AnimatedVisibility(recordingVideo || fits, Modifier.align(Alignment.TopEnd),
-                                enter = fadeIn(), exit = fadeOut()) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = recordingVideo || fits,
+                                modifier = Modifier.align(Alignment.TopEnd),
+                                enter = fadeIn(tween(200)) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 },
+                                exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { it / 4 },
+                            ) {
                                 Box(Modifier.wrapContentHeight(unbounded = true).onSizeChanged { meterHeight = with(density) { it.height.toDp() } }
                                     .testTag("AudioMeter")) { AudioMeter(state.video.levels) }
                             }
@@ -531,7 +580,7 @@ private fun Controls(
     val captures = supportedCaptureModes(lens, state.capture)
     val manual = active as? FinderPanel.Manual
     val modes = CameraMode.entries.filter { lens.supportsMode(it, state.gpuAvailable) }
-    Column(Modifier.fillMaxWidth(),
+    Column(Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             if (streaming && !state.mode.creative && state.liveAdjustments) {
@@ -549,17 +598,26 @@ private fun Controls(
         } else {
             ShutterRow(state, onIntent, mediaLoader, dismiss, review) {
                 val ready = streaming && state.message == null && !state.presetBusy
-                when (state.mode) {
-                    CameraMode.PHOTO -> when {
-                        state.countdownSec != null -> IrisActionButton("Cancel", icon = IrisIcons.Close, primary = false,
-                            description = "Cancel self-timer") {
-                            onIntent(CameraIntent.CancelSelfTimer)
+                AnimatedContent(
+                    targetState = state.mode,
+                    transitionSpec = {
+                        (fadeIn(tween(200, easing = FastOutSlowInEasing)) + scaleIn(tween(200), initialScale = 0.90f)) togetherWith
+                            (fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.90f))
+                    },
+                    label = "shutterMode",
+                ) { mode ->
+                    when (mode) {
+                        CameraMode.PHOTO -> when {
+                            state.countdownSec != null -> IrisActionButton("Cancel", icon = IrisIcons.Close, primary = false,
+                                description = "Cancel self-timer") {
+                                onIntent(CameraIntent.CancelSelfTimer)
+                            }
+                            captures.isNotEmpty() -> PhotoShutter(state.capture, captures, ready, onIntent)
+                            streaming -> Text("Preview only", style = MaterialTheme.typography.labelMedium.copy(color = TextSecondary))
                         }
-                        captures.isNotEmpty() -> PhotoShutter(state.capture, captures, ready, onIntent)
-                        streaming -> Text("Preview only", style = MaterialTheme.typography.labelMedium.copy(color = TextSecondary))
+                        CameraMode.VIDEO -> VideoShutter(state.video, ready, onIntent)
+                        else -> StartCreative(mode, ready, onIntent)
                     }
-                    CameraMode.VIDEO -> VideoShutter(state.video, ready, onIntent)
-                    else -> StartCreative(state.mode, ready, onIntent)
                 }
             }
         }
@@ -681,9 +739,11 @@ internal fun CaptureButton(description: String, enabled: Boolean, stopping: Bool
     val haptics = rememberTactileHaptics()
     val feedback = DialFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val color = if (video) AccentRecord else TextPrimary
-    val ring = if (enabled) color else TextDisabled
-    val pupil = if (stopping) 24.dp else 54.dp
+    val targetColor = if (video) AccentRecord else TextPrimary
+    val color by animateColorAsState(targetColor, tween(240, easing = FastOutSlowInEasing), label = "shutterColor")
+    val ring by animateColorAsState(if (enabled) targetColor else TextDisabled, tween(200), label = "shutterRing")
+    val pupil by animateDpAsState(if (stopping) 24.dp else 54.dp, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow), label = "shutterPupil")
+    val corner by animateDpAsState(if (stopping) 7.dp else 27.dp, spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow), label = "shutterCorner")
     Box(Modifier.size(80.dp).pressScale(interaction).clip(CircleShape)
         .semantics { contentDescription = description }
         .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button) {
@@ -695,7 +755,7 @@ internal fun CaptureButton(description: String, enabled: Boolean, stopping: Bool
         .border(0.75.dp, ring.copy(alpha = 0.35f), CircleShape),
         contentAlignment = Alignment.Center) {
         Box(Modifier.size(pupil)
-            .background(if (enabled) color else TextDisabled, if (stopping) RoundedCornerShape(7.dp) else CircleShape))
+            .background(if (enabled) color else TextDisabled, RoundedCornerShape(corner)))
     }
 }
 

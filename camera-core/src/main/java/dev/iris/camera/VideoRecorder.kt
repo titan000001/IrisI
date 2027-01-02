@@ -94,7 +94,7 @@ internal class VideoRecorder(
                 monitoring = { captures.monitoring }, onHistogram = captures.histogram, looks = { captures.looks },
                 cleanTimestampOffsetNs = if (Build.VERSION.SDK_INT < 33) offsetNs else 0L,
                 monotonicSource = realtime || (Build.VERSION.SDK_INT >= 33 && option.pipeline == VideoPipelineMode.CLEAN_GPU),
-                videoZoom = { nowNs -> session.zoom.sample(nowNs) },
+                videoZoom = { nowNs -> if (session.halMode) 1f else session.zoom.sample(nowNs) },
                 onStats = { gpu ->
                     val ready = gpu.matchesOutput(option)
                     if (ready) lastPreviewNs.set(System.nanoTime())
@@ -121,6 +121,7 @@ internal class VideoRecorder(
                 pipeline.active.submit()
                 val submittedNs = System.nanoTime()
                 while (!session.requested) {
+                    pipeline.active.updateHalZoom(System.nanoTime())
                     pipeline.active.poll()
                     check(System.nanoTime() - maxOf(submittedNs, lastPreviewNs.get()) < 5_000_000_000L) {
                         "Video renderer stopped producing frames"
@@ -252,6 +253,7 @@ internal class VideoRecorder(
                             }
                             if (pipeline.current == null) break
                         }
+                        pipeline.active.updateHalZoom(System.nanoTime())
                         pipeline.active.poll()
                         pump()
                         val nowNs = System.nanoTime()
@@ -389,7 +391,7 @@ internal class VideoRecorder(
                              target: Surface, raw: RawVideoInput?, lens: LensCapabilities, option: VideoOption) =
             VideoRequests(owner, device, camera, target, render, raw, map, lens,
                 preview.copy(sensorOrientation = option.route.sensorOrientation, facing = lens.facing),
-                option, controls, publish)
+                option, controls, session, publish)
 
         suspend fun switch(next: LensCapabilities, start: Long) {
             val old = active
@@ -447,6 +449,7 @@ internal class VideoRecorder(
         val render: RenderSession, val raw: RawVideoInput?,
         private val map: LensCapabilityMap, val lens: LensCapabilities, spec: PreviewSpec,
         val option: VideoOption, private val controls: StateFlow<ManualControls>,
+        private val session: VideoSession,
         private val publish: (CameraTelemetry) -> Unit,
     ) {
         private val identity = Any()
@@ -476,6 +479,8 @@ internal class VideoRecorder(
         private var recordLockAwb = false
         private var mismatchSince = 0L
         private var lastFrame = System.nanoTime()
+        private var lastHalZoomNs = 0L
+        private var appliedHalZoom: Float? = null
         private var revision = 0L
         private var reported = 0L
         private var lastSequence = -1
@@ -497,6 +502,24 @@ internal class VideoRecorder(
             override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
                 Log.w(VERIFY, "Video capture failed frame=${failure.frameNumber} reason=${failure.reason}")
             }
+        }
+
+        private val halZoomSupported = Build.VERSION.SDK_INT >= 30 &&
+            option.pipeline == VideoPipelineMode.CLEAN_GPU &&
+            route is LensRoute.LogicalZoomRatio &&
+            lens.zoomRatioRange != null
+
+        /** Smoothly ramp CONTROL_ZOOM_RATIO inside the single open logical multi-camera session. */
+        fun updateHalZoom(nowNs: Long) {
+            if (!halZoomSupported || !session.halMode) return
+            val range = lens.zoomRatioRange ?: return
+            if (nowNs - lastHalZoomNs < 28_000_000L) return // cap HAL updates at ~35 Hz
+            val next = session.zoom.sample(nowNs).coerceIn(range.start, range.endInclusive)
+            val prev = appliedHalZoom
+            if (prev != null && kotlin.math.abs(next - prev) < 0.002f) return
+            lastHalZoomNs = nowNs
+            appliedHalZoom = next
+            submit(recording = this.recording)
         }
 
         fun submit(recording: Boolean = false) {
@@ -532,7 +555,12 @@ internal class VideoRecorder(
                 val b = manual.builder(device, CameraDevice.TEMPLATE_RECORD, value)
                 b.addTarget(target)
                 if (route is LensRoute.LogicalZoomRatio && Build.VERSION.SDK_INT >= 30) {
-                    b.set(CaptureRequest.CONTROL_ZOOM_RATIO, route.ratio)
+                    val ratio = if (halZoomSupported && session.halMode) {
+                        val range = lens.zoomRatioRange
+                        val live = appliedHalZoom ?: session.zoom.target
+                        if (range != null) live.coerceIn(range.start, range.endInclusive) else route.ratio
+                    } else route.ratio
+                    b.set(CaptureRequest.CONTROL_ZOOM_RATIO, ratio)
                 }
                 if (!manual.apply(b, value)) return null
                 // The FPS range can be a session parameter. Keep it stable across
@@ -597,7 +625,7 @@ internal class VideoRecorder(
                 val child = result.physicalResult(route)
                 val frame = result.telemetry(device.id, route, map, child)
                 manual.observe(child ?: result, frame.capture, frame.confirms(lens, route))
-                if (frame.confirms(lens, route)) {
+                if (frame.confirms(lens, route) || (halZoomSupported && session.halMode)) {
                     confirmation = frame
                     mismatchSince = 0L
                 } else if (route is LensRoute.LogicalZoomRatio) {

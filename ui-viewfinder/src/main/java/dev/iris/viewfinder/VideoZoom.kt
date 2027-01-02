@@ -34,7 +34,10 @@ import dev.iris.camera.CameraIntent
 import dev.iris.camera.CameraMode
 import dev.iris.camera.CameraPhase
 import dev.iris.camera.CameraState
+import dev.iris.camera.ColorProfile
 import dev.iris.camera.LensPill
+import dev.iris.camera.LensRoute
+import dev.iris.camera.VideoPipelineMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -53,7 +56,7 @@ internal data class OpticalZoomStop(
 /** Result of mapping a unified display zoom factor to either a lens handoff or digital crop. */
 internal sealed interface ZoomRoute {
     data class Digital(val factor: Float) : ZoomRoute
-    data class SwitchLens(val key: String) : ZoomRoute
+    data class SwitchLens(val key: String, val handoffLocalZoom: Float = 1f) : ZoomRoute
 }
 
 private fun LensPill.parseRatio(): Float? =
@@ -99,8 +102,25 @@ internal fun CameraState.unifiedZoomStops(): List<OpticalZoomStop> {
     } else discovered
 }
 
+/**
+ * Single-session logical multi-camera zoom range (NativeCamera pattern).
+ * Uses hardware CONTROL_ZOOM_RATIO across ultrawide/main/tele with zero camera reopen.
+ */
+internal fun CameraState.continuousHalZoomRange(): ClosedFloatingPointRange<Float>? {
+    if (mode != CameraMode.VIDEO || video.lensSelectionLocked || video.switchingTo != null) return null
+    val opt = video.settings?.option ?: return null
+    if (opt.pipeline != VideoPipelineMode.CLEAN_GPU || opt.route !is LensRoute.LogicalZoomRatio) return null
+    return activeLens?.zoomRatioRange?.takeIf { it.start < it.endInclusive }
+}
+
 /** Display zoom expressed in primary-lens equivalents (e.g. 0.60×, 1.00×, 4.80×, 7.20×). */
-internal fun effectiveDisplayZoom(stops: List<OpticalZoomStop>, activeKey: String?, localZoom: Float): Float {
+internal fun effectiveDisplayZoom(
+    stops: List<OpticalZoomStop>,
+    activeKey: String?,
+    localZoom: Float,
+    halRange: ClosedFloatingPointRange<Float>? = null,
+): Float {
+    if (halRange != null) return localZoom.coerceIn(halRange.start, halRange.endInclusive)
     val active = stops.firstOrNull { it.key == activeKey } ?: stops.firstOrNull() ?: return localZoom
     return (active.ratio * localZoom.coerceAtLeast(1f))
 }
@@ -133,7 +153,9 @@ internal fun routeUnifiedZoom(
     }
 
     return if (targetIndex != activeIndex) {
-        ZoomRoute.SwitchLens(stops[targetIndex].key)
+        val targetStop = stops[targetIndex]
+        val handoffLocal = (clamped / targetStop.ratio).coerceIn(1f, targetStop.digitalLimit)
+        ZoomRoute.SwitchLens(targetStop.key, handoffLocal)
     } else {
         ZoomRoute.Digital((clamped / active.ratio).coerceIn(1f, active.digitalLimit))
     }
@@ -145,21 +167,22 @@ internal fun VideoZoomControls(
     localFactor: Float,
     enabled: Boolean,
     expanded: Boolean,
+    halMode: Boolean = false,
     widerLabel: String? = null,
     switchWider: (() -> Unit)? = null,
     toggle: () -> Unit,
     reset: () -> Unit,
 ) {
     val label = remember(displayZoom) { zoomLabel(displayZoom) }
-    val cropped = localFactor > 1.005f
+    val awayFromBase = if (halMode) abs(displayZoom - 1f) > 0.02f else localFactor > 1.005f
     Row(Modifier.clip(CapsuleShape).background(ScrimHud)) {
-        if (cropped) {
+        if (awayFromBase) {
             IrisIconButton(Icons.Filled.ZoomOut, "Reset video zoom", enabled = enabled, onClick = reset)
-        } else if (widerLabel != null && switchWider != null) {
+        } else if (!halMode && widerLabel != null && switchWider != null) {
             IrisPillButton("Switch to wider lens", widerLabel, enabled, overlay = true, onClick = switchWider)
         }
-        IrisPillButton("Precision zoom", label, enabled, highlight = expanded || cropped,
-            icon = Icons.Filled.ZoomIn.takeIf { !cropped }, overlay = true, onClick = toggle)
+        IrisPillButton("Precision zoom", label, enabled, highlight = expanded || awayFromBase,
+            icon = Icons.Filled.ZoomIn.takeIf { !awayFromBase }, overlay = true, onClick = toggle)
     }
 }
 
@@ -216,19 +239,30 @@ internal fun VideoZoomDial(
     limit: Float,
     localFactor: Float,
     locked: Boolean,
+    halRange: ClosedFloatingPointRange<Float>? = null,
     send: (CameraIntent) -> Unit,
 ) {
-    if (stops.size <= 1) {
+    if (stops.size <= 1 && halRange == null) {
         val ticks = remember(limit) { ZoomTicks(limit) }
         RulerDial("Video zoom dial", ticks.labels, ticks.index(localFactor), zoomLabel(localFactor), majorEvery = 10) {
             send(CameraIntent.SetVideoZoom(ticks.ratio(it)))
         }
         return
     }
-    val ticks = remember(stops) { UnifiedZoomTicks(stops) }
-    val active = stops.firstOrNull { it.key == activeKey } ?: stops.first()
-    val display = effectiveDisplayZoom(stops, activeKey, localFactor)
-    val isCropped = localFactor > 1.03f
+    val dialStops = remember(stops, halRange) {
+        if (halRange != null && stops.size > 1) {
+            stops.map { it.copy(ratio = it.ratio.coerceIn(halRange.start, halRange.endInclusive)) }
+        } else if (halRange != null) {
+            listOf(
+                OpticalZoomStop("min", zoomLabel(halRange.start), halRange.start, 1f),
+                OpticalZoomStop("1x", "1×", 1f.coerceIn(halRange.start, halRange.endInclusive), minOf(halRange.endInclusive, 4f)),
+            )
+        } else stops
+    }
+    val ticks = remember(dialStops) { UnifiedZoomTicks(dialStops) }
+    val active = dialStops.firstOrNull { it.key == activeKey } ?: dialStops.first()
+    val display = effectiveDisplayZoom(dialStops, activeKey, localFactor, halRange)
+    val isCropped = if (halRange != null) display > dialStops.last().ratio + 0.05f else localFactor > 1.03f
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Quick optical stop pills directly above the continuous dial — works across 0.6×, 1×, 4.8×, etc.
         Row(
@@ -240,32 +274,40 @@ internal fun VideoZoomDial(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            stops.forEach { stop ->
+            dialStops.forEach { stop ->
+                val isSelected = if (halRange != null) abs(display - stop.ratio) < 0.12f * stop.ratio
+                    else stop.key == activeKey
                 IrisPillButton(
                     title = "Zoom to ${stop.label}",
                     value = stop.label,
                     enabled = !locked,
-                    highlight = stop.key == activeKey,
+                    highlight = isSelected,
                     accent = AccentPrimary,
                     overlay = true,
                 ) {
-                    if (stop.key == activeKey) send(CameraIntent.SetVideoZoom(1f))
+                    if (halRange != null) send(CameraIntent.SetVideoZoom(stop.ratio))
+                    else if (stop.key == activeKey) send(CameraIntent.SetVideoZoom(1f))
                     else send(CameraIntent.SwitchLens(stop.key))
                 }
             }
             if (isCropped) {
                 Text(
-                    "Cropped from ${active.label}",
+                    if (halRange != null) "Digital crop" else "Cropped from ${active.label}",
                     modifier = Modifier.padding(horizontal = 8.dp),
                     style = MicroBadge.copy(color = TextSecondary),
                 )
             }
         }
         RulerDial("Video zoom dial", ticks.labels, ticks.index(display), zoomLabel(display), majorEvery = 10) { idx ->
-            when (val route = routeUnifiedZoom(stops, activeKey, ticks.ratio(idx), hysteresis = 0f)) {
-                is ZoomRoute.SwitchLens -> send(CameraIntent.SwitchLens(route.key))
-                is ZoomRoute.Digital -> send(CameraIntent.SetVideoZoom(route.factor))
-                null -> Unit
+            val targetRatio = ticks.ratio(idx)
+            if (halRange != null) {
+                send(CameraIntent.SetVideoZoom(targetRatio.coerceIn(halRange.start, halRange.endInclusive)))
+            } else {
+                when (val route = routeUnifiedZoom(dialStops, activeKey, targetRatio, hysteresis = 0f)) {
+                    is ZoomRoute.SwitchLens -> send(CameraIntent.SwitchLens(route.key, route.handoffLocalZoom))
+                    is ZoomRoute.Digital -> send(CameraIntent.SetVideoZoom(route.factor))
+                    null -> Unit
+                }
             }
         }
     }
@@ -274,6 +316,7 @@ internal fun VideoZoomDial(
 /** Keep tap-to-meter and tap-to-dismiss intact until a second finger touches the preview. */
 @Composable
 internal fun Modifier.videoPinch(state: CameraState, send: (CameraIntent) -> Unit): Modifier {
+    val halRange = state.continuousHalZoomRange()
     val limit = state.activeLens?.videoZoomLimit ?: return this
     if (state.mode != CameraMode.VIDEO || state.phase != CameraPhase.STREAMING ||
         !state.liveAdjustments || state.video.switchingTo != null || state.video.settings == null ||
@@ -282,26 +325,33 @@ internal fun Modifier.videoPinch(state: CameraState, send: (CameraIntent) -> Uni
     val currentLocal by rememberUpdatedState(state.video.zoomTarget)
     val activeKey by rememberUpdatedState(state.selectedKey)
     val currentStops by rememberUpdatedState(stops)
+    val currentHal by rememberUpdatedState(halRange)
     val dispatch by rememberUpdatedState(send)
-    val minDisplay = stops.firstOrNull()?.ratio ?: 1f
-    val maxDisplay = stops.lastOrNull()?.let { it.ratio * it.digitalLimit } ?: limit
-    val displayNow = effectiveDisplayZoom(stops, state.selectedKey, state.video.zoomTarget)
+    val minDisplay = halRange?.start ?: stops.firstOrNull()?.ratio ?: 1f
+    val maxDisplay = halRange?.endInclusive ?: stops.lastOrNull()?.let { it.ratio * it.digitalLimit } ?: limit
+    val displayNow = effectiveDisplayZoom(stops, state.selectedKey, state.video.zoomTarget, halRange)
     return semantics {
         contentDescription = "Video zoom"
         progressBarRangeInfo = ProgressBarRangeInfo(displayNow, minDisplay..maxDisplay)
         setProgress { value ->
             if (!value.isFinite()) false else {
-                when (val route = routeUnifiedZoom(currentStops, activeKey, value, hysteresis = 0f)) {
-                    is ZoomRoute.SwitchLens -> { dispatch(CameraIntent.SwitchLens(route.key)); true }
-                    is ZoomRoute.Digital -> { dispatch(CameraIntent.SetVideoZoom(route.factor)); true }
-                    null -> false
+                val hal = currentHal
+                if (hal != null) {
+                    dispatch(CameraIntent.SetVideoZoom(value.coerceIn(hal.start, hal.endInclusive)))
+                    true
+                } else {
+                    when (val route = routeUnifiedZoom(currentStops, activeKey, value, hysteresis = 0f)) {
+                        is ZoomRoute.SwitchLens -> { dispatch(CameraIntent.SwitchLens(route.key, route.handoffLocalZoom)); true }
+                        is ZoomRoute.Digital -> { dispatch(CameraIntent.SetVideoZoom(route.factor)); true }
+                        null -> false
+                    }
                 }
             }
         }
-    }.pointerInput(state.selectedKey, limit, stops.size) {
+    }.pointerInput(state.selectedKey, limit, stops.size, halRange != null) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            var displayTarget = effectiveDisplayZoom(currentStops, activeKey, currentLocal)
+            var displayTarget = effectiveDisplayZoom(currentStops, activeKey, currentLocal, currentHal)
             var pinch = false
             var moving = false
             var switched = false
@@ -317,7 +367,16 @@ internal fun Modifier.videoPinch(state: CameraState, send: (CameraIntent) -> Uni
                             val radius = event.calculateCentroidSize(useCurrent = false)
                             moving = abs(accumulated - 1f) * radius > viewConfiguration.touchSlop
                         }
-                        if (moving && !switched) {
+                        val hal = currentHal
+                        if (moving && hal != null) {
+                            // Continuous single-session CONTROL_ZOOM_RATIO — never closes camera or snaps!
+                            val next = (displayTarget * accumulated).coerceIn(hal.start, hal.endInclusive)
+                            accumulated = 1f
+                            if (next != displayTarget) {
+                                displayTarget = next
+                                dispatch(CameraIntent.SetVideoZoom(next))
+                            }
+                        } else if (moving && !switched) {
                             val liveStops = currentStops
                             val lo = liveStops.firstOrNull()?.ratio ?: 1f
                             val hi = liveStops.lastOrNull()?.let { it.ratio * it.digitalLimit } ?: limit
@@ -326,7 +385,7 @@ internal fun Modifier.videoPinch(state: CameraState, send: (CameraIntent) -> Uni
                                 is ZoomRoute.SwitchLens -> {
                                     switched = true
                                     accumulated = 1f
-                                    dispatch(CameraIntent.SwitchLens(route.key))
+                                    dispatch(CameraIntent.SwitchLens(route.key, route.handoffLocalZoom))
                                 }
                                 is ZoomRoute.Digital -> {
                                     displayTarget = candidate

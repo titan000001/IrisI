@@ -7,7 +7,7 @@ sealed interface CameraIntent {
     data object Start : CameraIntent
     data object Stop : CameraIntent
     data object CancelSelfTimer : CameraIntent
-    data class SwitchLens(val lensKey: String) : CameraIntent
+    data class SwitchLens(val lensKey: String, val initialZoom: Float? = null) : CameraIntent
     data class SetShowAllPhysicalLenses(val show: Boolean) : CameraIntent
     data class SetTelemetryExpanded(val expanded: Boolean) : CameraIntent
 

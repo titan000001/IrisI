@@ -47,8 +47,21 @@ import dev.iris.camera.ColorProfile
 import dev.iris.camera.LutAsset
 import dev.iris.camera.VideoCodec
 import dev.iris.camera.VideoPipelineMode
+import dev.iris.camera.VideoStabilizationMode
 
-private enum class Sheet { PIPELINE, CODEC }
+private enum class Sheet { PIPELINE, STAB, CODEC }
+
+private fun VideoStabilizationMode.shortLabel() = when (this) {
+    VideoStabilizationMode.OFF -> "Off"
+    VideoStabilizationMode.OIS -> "OIS"
+    VideoStabilizationMode.EIS -> "EIS"
+}
+
+private fun VideoStabilizationMode.explanation() = when (this) {
+    VideoStabilizationMode.OFF -> "Natural, uncropped sensor image (best for tripods & gimbals)."
+    VideoStabilizationMode.OIS -> "Optical lens hardware steadies hand shake with minimal crop."
+    VideoStabilizationMode.EIS -> "Electronic crop stabilization for smooth walking shots (OIS off)."
+}
 
 internal data class LutPreviewSession(
     val initialLut: LutAsset?,
@@ -96,20 +109,40 @@ internal fun VideoSourcePills(state: CameraState, send: (CameraIntent) -> Unit) 
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (option != null && state.gpuAvailable) {
+            val shortPipeline = when {
+                option.pipeline == VideoPipelineMode.RAW_ISP -> "RAW"
+                option.main10 -> "10-bit"
+                else -> "8-bit"
+            }
             IrisPillButton(
                 title = "Pipeline",
-                value = option.pipeline.displayName(option.main10),
+                value = shortPipeline,
                 enabled = idle,
                 highlight = option.pipeline == VideoPipelineMode.RAW_ISP,
-                icon = IrisIcons.Aperture,
-                accent = AccentPrimary,
+                icon = if (option.pipeline == VideoPipelineMode.RAW_ISP) IrisIcons.RawSensor else IrisIcons.Aperture,
+                accent = if (option.pipeline == VideoPipelineMode.RAW_ISP) AccentManual else AccentPrimary,
                 disabledReason = lockReason ?: "Pipeline unavailable on this lens",
             ) { sheet = Sheet.PIPELINE }
+        }
+        val stabModes = remember(state.activeLens) {
+            VideoStabilizationMode.entries.filter { it in state.activeLens?.stabilizationModes.orEmpty() }
+        }
+        val currentStab = state.preferences.effectiveVideoStabilization
+            .takeIf { it in stabModes } ?: VideoStabilizationMode.OFF
+        if (option != null && stabModes.size > 1) {
+            IrisPillButton(
+                title = "Video stabilization",
+                value = "Stab · ${currentStab.shortLabel()}",
+                enabled = idle,
+                highlight = currentStab != VideoStabilizationMode.OFF,
+                accent = AccentPrimary,
+                disabledReason = lockReason ?: "Stabilization unavailable on this lens",
+            ) { sheet = Sheet.STAB }
         }
         val codecs = remember(state.activeLens, option?.pipeline) {
             state.activeLens?.video?.options.orEmpty()
@@ -141,6 +174,21 @@ internal fun VideoSourcePills(state: CameraState, send: (CameraIntent) -> Unit) 
             }
         }
     }
+    if (sheet == Sheet.STAB) {
+        val stabModes = VideoStabilizationMode.entries.filter { it in state.activeLens?.stabilizationModes.orEmpty() }
+        val currentStab = state.preferences.effectiveVideoStabilization
+            .takeIf { it in stabModes } ?: VideoStabilizationMode.OFF
+        PickerDialog("Video stabilization", { sheet = null }) {
+            stabModes.forEach { mode ->
+                Choice(mode.label, mode == currentStab, mode.explanation()) {
+                    sheet = null
+                    if (mode != currentStab) {
+                        send(CameraIntent.SaveSettings(state.preferences.copy(videoStabilization = mode)))
+                    }
+                }
+            }
+        }
+    }
     if (sheet == Sheet.CODEC && option != null) {
         val codecs = state.activeLens?.video?.options.orEmpty()
             .filter { it.pipeline == option.pipeline }.map { it.codec }.distinct()
@@ -164,21 +212,38 @@ internal fun LutPreviewBottomBar(
     onDone: () -> Unit,
     onCompareChange: (Boolean) -> Unit,
     onToggleBake: (Boolean) -> Unit,
+    onToggleFavorite: (LutAsset) -> Unit = {},
     onImportSingle: () -> Unit,
     onImportBatch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val compare by rememberUpdatedState(onCompareChange)
+    val favorites = state.preferences.effectiveFavoriteLutIds
+    val orderedLuts = remember(state.luts, favorites) {
+        val (fav, rest) = state.luts.partition { it.id in favorites }
+        fav + rest
+    }
     IrisDockedTray(modifier.verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("LUT · ${if (session.comparing) "Original" else session.selectedLut?.name ?: "OFF"}",
                 Modifier.weight(1f), style = DialReadout, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            session.selectedLut?.let { selected ->
+                val isFav = selected.id in favorites
+                IrisIconButton(
+                    icon = if (isFav) IrisIcons.StarFilled else IrisIcons.StarOutline,
+                    description = if (isFav) "Remove LUT from favorites" else "Save LUT as favorite",
+                    tint = if (isFav) AccentManual else TextSecondary,
+                    onClick = { onToggleFavorite(selected) },
+                )
+            }
             IrisPillButton("Apply LUT", "DONE", true, highlight = true, onClick = onDone)
         }
         LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { LutCard(null, session.selectedLut == null) { onSelect(null) } }
-            items(state.luts, key = { it.id }) { lut -> LutCard(lut, session.selectedLut == lut) { onSelect(lut) } }
+            item { LutCard(null, session.selectedLut == null, false) { onSelect(null) } }
+            items(orderedLuts, key = { it.id }) { lut ->
+                LutCard(lut, session.selectedLut == lut, lut.id in favorites) { onSelect(lut) }
+            }
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -242,16 +307,32 @@ internal fun LutImportActions(single: () -> Unit, batch: () -> Unit) {
 }
 
 @Composable
-private fun LutCard(lut: LutAsset?, selected: Boolean, onClick: () -> Unit) {
+private fun LutCard(lut: LutAsset?, selected: Boolean, favorite: Boolean, onClick: () -> Unit) {
     val name = lut?.name ?: "OFF"
     val palette = lutPalette(lut)
     Column(Modifier.size(84.dp, 68.dp).irisChoice(selected)
-        .selectable(selected, role = Role.RadioButton, onClick = onClick).semantics { contentDescription = name },
+        .selectable(selected, role = Role.RadioButton, onClick = onClick)
+        .semantics { contentDescription = if (favorite) "$name, favorite" else name },
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().height(12.dp).background(Brush.horizontalGradient(palette)))
-        Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-            Text(name, color = if (selected) AccentPrimary else TextPrimary, style = MicroBadge,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 4.dp)) {
+            Text(
+                name,
+                modifier = Modifier.align(Alignment.Center),
+                color = if (selected) AccentPrimary else TextPrimary,
+                style = MicroBadge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            if (favorite) {
+                androidx.compose.material3.Icon(
+                    IrisIcons.StarFilled,
+                    contentDescription = null,
+                    tint = AccentManual,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 3.dp, bottom = 3.dp).size(10.dp),
+                )
+            }
         }
     }
 }

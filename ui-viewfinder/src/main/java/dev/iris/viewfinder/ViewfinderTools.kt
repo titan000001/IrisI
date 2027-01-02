@@ -1,5 +1,13 @@
 package dev.iris.viewfinder
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.ScrollState
@@ -105,6 +113,7 @@ internal fun ViewfinderTools(
         val scroll = remember(state.mode, state.selectedKey, state.setupAvailable) { ScrollState(0) }
         Row(
             Modifier.padding(horizontal = 8.dp).clip(CapsuleShape).background(ScrimHud)
+                .animateContentSize(tween(220, easing = FastOutSlowInEasing))
                 .horizontalScrollFade(scroll, BgCanvas).horizontalScroll(scroll)
                 .padding(horizontal = if (compact) 4.dp else 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -172,29 +181,45 @@ internal fun ViewfinderTools(
                         overlay = true,
                     ) { select(FinderPanel.Format) }
                 }
-                if (photo && stills.isNotEmpty()) PhotoTimer(state, active == FinderPanel.Timer) { select(FinderPanel.Timer) }
-                if (video && state.video.settings != null) {
-                    val option = state.video.settings?.option
-                    val isRaw = option?.pipeline == VideoPipelineMode.RAW_ISP
-                    val source = when {
-                        isRaw -> "RAW"
-                        option?.main10 == true -> "10-bit"
-                        else -> "8-bit"
-                    }
-                    IrisPillButton(
-                        title = "Pipeline and audio",
-                        value = source,
-                        enabled = true,
-                        highlight = isRaw || active == FinderPanel.Source,
-                        icon = if (isRaw) IrisIcons.RawSensor else IrisIcons.Aperture,
-                        badge = if (isRaw && option?.main10 == true) "10b" else null,
-                        accent = if (isRaw) AccentManual else AccentPrimary,
-                        overlay = true,
-                    ) {
-                        select(FinderPanel.Source)
-                    }
+            }
+            AnimatedVisibility(
+                visible = state.setupAvailable && photo && stills.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandHorizontally(tween(200)),
+                exit = fadeOut(tween(130)) + shrinkHorizontally(tween(160)),
+            ) {
+                PhotoTimer(state, active == FinderPanel.Timer) { select(FinderPanel.Timer) }
+            }
+            AnimatedVisibility(
+                visible = state.setupAvailable && video && state.video.settings != null,
+                enter = fadeIn(tween(180)) + expandHorizontally(tween(200)),
+                exit = fadeOut(tween(130)) + shrinkHorizontally(tween(160)),
+            ) {
+                val option = state.video.settings?.option
+                val isRaw = option?.pipeline == VideoPipelineMode.RAW_ISP
+                val source = when {
+                    isRaw -> "RAW"
+                    option?.main10 == true -> "10-bit"
+                    else -> "8-bit"
                 }
-                if ((video || photo) && state.gpuAvailable) LutShortcut(state, openLut)
+                IrisPillButton(
+                    title = "Pipeline and audio",
+                    value = source,
+                    enabled = true,
+                    highlight = isRaw || active == FinderPanel.Source,
+                    icon = if (isRaw) IrisIcons.RawSensor else IrisIcons.Aperture,
+                    badge = if (isRaw && option?.main10 == true) "10b" else null,
+                    accent = if (isRaw) AccentManual else AccentPrimary,
+                    overlay = true,
+                ) {
+                    select(FinderPanel.Source)
+                }
+            }
+            AnimatedVisibility(
+                visible = state.setupAvailable && (video || photo) && state.gpuAvailable,
+                enter = fadeIn(tween(180)) + expandHorizontally(tween(200)),
+                exit = fadeOut(tween(130)) + shrinkHorizontally(tween(160)),
+            ) {
+                LutShortcut(state, openLut)
             }
         }
     }

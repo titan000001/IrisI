@@ -1,5 +1,10 @@
 package dev.iris.viewfinder
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -124,6 +130,13 @@ private fun CameraMode.shortLabel() = when (this) {
 
 @Composable
 internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, send: (CameraIntent) -> Unit) {
+    val slotWidth = 66.dp
+    val activeIndex = choices.indexOf(mode).coerceAtLeast(0)
+    val indicatorOffset by animateDpAsState(
+        targetValue = slotWidth * activeIndex,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "modeIndicatorOffset",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -133,17 +146,46 @@ internal fun ModeSwitcher(mode: CameraMode, choices: List<CameraMode>, send: (Ca
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IrisSegmentedTrack(fill = ScrimHud) {
-            for (choice in choices) {
-                val active = mode == choice
-                IrisSegmentItem(
-                    label = choice.shortLabel(),
-                    selected = active,
-                    description = choice.name,
-                    compact = true,
-                    minWidthDp = 62,
-                    accent = AccentPrimary,
-                ) { if (!active) send(CameraIntent.SetMode(choice)) }
+        Box(
+            modifier = Modifier
+                .background(ScrimHud, CircleShape)
+                .border(0.5.dp, BorderSubtle, CircleShape)
+                .padding(3.dp),
+        ) {
+            // Sliding capsule indicator gliding between modes (MereFrame-inspired feel).
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(slotWidth)
+                    .height(48.dp)
+                    .background(Surface3, CapsuleShape),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                for (choice in choices) {
+                    val active = mode == choice
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) AccentPrimary else TextPrimary,
+                        animationSpec = tween(200),
+                        label = "modeLabelColor",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(slotWidth)
+                            .sizeIn(minHeight = 48.dp)
+                            .clip(CapsuleShape)
+                            .semantics(mergeDescendants = true) { contentDescription = choice.name }
+                            .selectable(selected = active, role = Role.RadioButton) {
+                                if (!active) send(CameraIntent.SetMode(choice))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = choice.shortLabel(),
+                            maxLines = 1,
+                            style = ChipLabel.copy(color = labelColor),
+                        )
+                    }
+                }
             }
         }
     }
@@ -306,7 +348,6 @@ internal fun VideoOption.ratioKey(): String = when {
 }
 
 internal fun VideoOption.resolutionBadge(): String = when {
-    openGate -> "OG"
     size.width == 3840 && size.height == 2160 -> "4K"
     size.width == 1920 && size.height == 1080 -> "1080p"
     size.width == 1280 && size.height == 720 -> "720p"
@@ -503,8 +544,7 @@ internal fun ResolutionChoices(sizes: List<VideoOption>, options: List<VideoOpti
                 val accent = if (item.openGate) AccentManual else AccentPrimary
                 val badge = item.resolutionBadge()
                 val title = when {
-                    item.openGate && item.size.aspectTag() == "4:3" -> "Open Gate 4:3"
-                    item.openGate -> "Open Gate (${item.size.aspectTag()})"
+                    item.openGate -> "${minOf(w, h)}p Open Gate (${item.size.aspectTag()})"
                     w == 3840 && h == 2160 -> "4K UHD"
                     w == 1920 && h == 1080 -> "1080p Full HD"
                     w == 1280 && h == 720 -> "720p HD"
@@ -595,7 +635,7 @@ internal fun AudioPill(caps: AudioCapabilities, audio: AudioSettings, idle: Bool
     val rates = caps.ratesFor(audio.deviceId)
     val canEdit = caps.sources.isNotEmpty() && rates.isNotEmpty() && caps.bitrates.isNotEmpty()
     val rate = audio.sampleRate.khz().replace(".0 kHz", "kHz").replace(" kHz", "kHz")
-    IrisPillButton("Audio", "Audio · $rate", idle && canEdit, highlight = expanded, icon = IrisIcons.Mic,
+    IrisPillButton("Audio", rate, idle && canEdit, highlight = expanded, icon = IrisIcons.Mic,
         disabledReason = if (!idle) disabledReason ?: "Stop recording to change audio"
         else if (!canEdit) "Audio controls unavailable on this lens" else null) { expanded = true }
     if (expanded) IrisModalBottomSheet("Audio", { expanded = false }) {

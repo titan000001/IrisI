@@ -90,10 +90,17 @@ internal class SessionEngine<S : Any>(
         if (!initial && value.bake != old.bake) look(CameraIntent.SetLutBakeIn(value.bake))
         if (!initial && (value.pipeline != old.pipeline || value.profile != old.profile ||
                 value.bitrate != old.bitrate || value.mic != old.mic || value.rate != old.rate ||
-                value.audioBitrate != old.audioBitrate || value.preferredAudioInput != old.preferredAudioInput)) {
+                value.audioBitrate != old.audioBitrate || value.preferredAudioInput != old.preferredAudioInput ||
+                value.effectiveVideoStabilization != old.effectiveVideoStabilization)) {
             val caps = current.value.activeLens?.video
-            wanted.update { it.copy(settings = if (it.mode == CameraMode.VIDEO && caps != null)
-                value.videoFor(caps) else null, preset = null, attempt = 0) }
+            wanted.update {
+                if (it.mode == CameraMode.VIDEO && caps != null) {
+                    val nextSettings = if (value.effectiveVideoStabilization != old.effectiveVideoStabilization &&
+                        it.settings != null && it.settings.option in caps.options
+                    ) it.settings else value.videoFor(caps)
+                    it.copy(settings = nextSettings, preset = null, attempt = 0, revision = it.revision + 1)
+                } else it
+            }
         }
     }
     private val current = MutableStateFlow(CameraState())
@@ -303,8 +310,16 @@ internal class SessionEngine<S : Any>(
                 return
             }
             if (intent !is CameraIntent.SetVideoZoom || !intent.factor.isFinite()) return
-            val limit = state.activeLens?.videoZoomLimit ?: return
-            videoSession?.zoomTo(intent.factor.coerceIn(1f, limit))
+            val opt = state.video.settings?.option
+            val halRange = if (opt != null && !state.video.lensSelectionLocked &&
+                opt.pipeline == VideoPipelineMode.CLEAN_GPU && opt.route is LensRoute.LogicalZoomRatio
+            ) state.activeLens?.zoomRatioRange else null
+            if (halRange != null) {
+                videoSession?.zoomTo(intent.factor.coerceIn(halRange.start, halRange.endInclusive), halMode = true)
+            } else {
+                val limit = state.activeLens?.videoZoomLimit ?: return
+                videoSession?.zoomTo(intent.factor.coerceIn(1f, limit), halMode = false)
+            }
             return
         }
         if (state.creative.busy || state.capture.inFlight || state.capture.bursting || state.video.phase != RecordingPhase.IDLE) return
@@ -383,19 +398,23 @@ internal class SessionEngine<S : Any>(
         current.update { it.copy(controls = next) }
     }
 
+    @Volatile private var pendingLensZoom: Float? = null
+
     @Synchronized
-    fun select(key: String) {
+    fun select(key: String, initialZoom: Float? = null) {
         val snapshot = current.value
         if (snapshot.mode == CameraMode.VIDEO && snapshot.video.lensSelectionLocked &&
             snapshot.phase != CameraPhase.ERROR && key != snapshot.selectedKey) return
         val lens = snapshot.map.lenses.find { it.key == key } ?: return
+        val clampedZoom = initialZoom?.takeIf { it.isFinite() }?.coerceIn(1f, lens.videoZoomLimit ?: 1f)
         if (snapshot.video.phase == RecordingPhase.RECORDING) {
             val locked = snapshot.video.settings?.option ?: return
-            if (lens.producers(locked).isNotEmpty()) videoSession?.requestLens(lens)
+            if (lens.producers(locked).isNotEmpty()) videoSession?.requestLens(lens, clampedZoom)
             return
         }
         if (snapshot.busy) return
         if (!lens.supports(wanted.value.mode)) return
+        pendingLensZoom = clampedZoom
         wanted.update {
             if (it.key == key && snapshot.phase != CameraPhase.ERROR) it
             else it.copy(key = key, attempt = 0, revision = it.revision + 1, preset = null)
@@ -476,7 +495,13 @@ internal class SessionEngine<S : Any>(
         val (route, size) = plans[target.attempt]
         val lens = if (take == null) selected.forRoute(route, map) else selected.forVideo(take.option, map)
         val retainFraming = take != null && before.mode == CameraMode.VIDEO && before.selectedKey == lens.key && preset == null
-        val initialZoom = if (retainFraming) before.video.zoomTarget.coerceIn(1f, lens.videoZoomLimit ?: 1f) else 1f
+        val requestedZoom = pendingLensZoom.also { pendingLensZoom = null }
+        val initialZoom = when {
+            take == null -> 1f
+            requestedZoom != null -> requestedZoom.coerceIn(1f, lens.videoZoomLimit ?: 1f)
+            retainFraming -> before.video.zoomTarget.coerceIn(1f, lens.videoZoomLimit ?: 1f)
+            else -> 1f
+        }
         val lapse = if (target.mode == CameraMode.TIMELAPSE) timelapse[target.attempt] else null
         val paintSize = if (target.mode == CameraMode.LIGHT_PAINT) lens.lightPaintSizes[route] else null
         val spec = PreviewSpec(size, route.sensorOrientation, lens.facing, take?.option?.size ?: lapse?.size ?: paintSize)
@@ -532,7 +557,8 @@ internal class SessionEngine<S : Any>(
                         liveTarget = target
                         val live = current.value
                         val actualRoute = live.video.settings?.option?.route ?: route
-                        val mismatch = !frame.confirms(live.activeLens ?: lens, actualRoute)
+                        val halZooming = target.mode == CameraMode.VIDEO && videoSession?.halMode == true
+                        val mismatch = !halZooming && !frame.confirms(live.activeLens ?: lens, actualRoute)
                         current.update { it.copy(phase = CameraPhase.STREAMING, telemetry = frame,
                             message = if (mismatch) "Requested lens unconfirmed" else null) }
                         if (preset != null && !mismatch && confirmedPresetRevision != target.revision) {
@@ -633,11 +659,16 @@ internal class VideoSession(
     val update: ((VideoStatus) -> VideoStatus) -> Unit,
 ) {
     private var pending: LensCapabilities? = null
+    private var pendingZoom: Float? = null
     @Volatile var zoom = FrameZoom(initialZoom)
         private set
+    @Volatile var halMode = false
+        private set
 
-    @Synchronized fun zoomTo(factor: Float) {
-        if (stopping || pending != null || factor == zoom.target) return
+    @Synchronized fun zoomTo(factor: Float, halMode: Boolean = false) {
+        if (stopping || pending != null) return
+        if (factor == zoom.target && this.halMode == halMode) return
+        this.halMode = halMode
         zoom.target = factor
         update { it.copy(zoomTarget = factor) }
     }
@@ -646,13 +677,17 @@ internal class VideoSession(
      * retain the exact framing, manual targets and metering of the original lens. */
     fun confirmLens(originalKey: String, lens: LensCapabilities, option: VideoOption) {
         if (lens.key == originalKey) return
-        zoom = FrameZoom()
+        val landing = (pendingZoom ?: 1f).coerceIn(1f, lens.videoZoomLimit ?: 1f)
+        pendingZoom = null
+        halMode = false
+        zoom = FrameZoom(landing)
         activate(lens, option)
     }
 
-    @Synchronized fun requestLens(lens: LensCapabilities) {
+    @Synchronized fun requestLens(lens: LensCapabilities, initialZoom: Float? = null) {
         if (!requested || stopping) return
         pending = lens
+        pendingZoom = initialZoom?.coerceIn(1f, lens.videoZoomLimit ?: 1f)
         update { it.copy(switchingTo = lens.key, error = null) }
     }
 

@@ -4,14 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EncodedVideoGeometryTest {
-    @Test fun largestAdmittedNativeStreamOnly() {
+    @Test fun allAdmittedNativeStreamsAreOpenGate() {
         val sensor = Dimensions(5000, 3750)
         val gate = Dimensions(3328, 2500)
         val small = Dimensions(1600, 1200)
         val wide = Dimensions(3200, 1800)
         val sizes = listOf(small, gate, wide, gate, Dimensions(3200, 1799), Dimensions(2000, 2000))
         assertEquals(listOf(VideoResolution(gate, true), VideoResolution(wide, false),
-            VideoResolution(small, false)), EncodedVideoLadder.candidates(sizes, sensor))
+            VideoResolution(small, true)), EncodedVideoLadder.candidates(sizes, sensor))
         assertEquals(listOf(VideoResolution(wide, false)), EncodedVideoLadder.candidates(sizes, null))
         assertEquals(VideoResolution(small, true), EncodedVideoLadder.candidates(sizes - setOf(gate), sensor).last())
     }

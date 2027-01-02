@@ -116,10 +116,10 @@ internal class VideoDiscovery(private val manager: CameraManager, audioManager: 
         }
         val admitted = options.groupBy { it.pipeline }.flatMap { (pipeline, choices) ->
             val sizes = EncodedVideoLadder.candidates(choices.map { it.size }, lens.activeArray)
-            val gate = sizes.firstOrNull { it.openGate }?.size
+            val gateSizes = sizes.filter { it.openGate }.map { it.size }.toSet()
             Log.i(VERIFY, "Video capabilities key=${lens.key} pipeline=$pipeline raw=${child.raw} " +
-                "rates=${choices.map { it.fps }.distinct()} gate=$gate sizes=${sizes.map { it.size }}")
-            choices.map { it.copy(openGate = it.size == gate) }
+                "rates=${choices.map { it.fps }.distinct()} gates=$gateSizes sizes=${sizes.map { it.size }}")
+            choices.map { it.copy(openGate = it.size in gateSizes) }
         }.sortedByDescending { it.size.area }
         return VideoCapabilities(admitted, child.constraints, child.curvePoints, audio)
     }

@@ -78,6 +78,7 @@ class SettingsStoreTest {
         assertFalse(legacy.lockAwbOnRecord)
         assertFalse(legacy.autoPeakingOnFocus)
         assertFalse(legacy.autoZebrasOnExposure)
+        assertTrue(legacy.effectiveFavoriteLutIds.isEmpty())
 
         val inspired = updated.copy(
             peakingColor = PeakingColor.YELLOW,
@@ -88,6 +89,7 @@ class SettingsStoreTest {
             lockAfOnRecord = true,
             lockAwbOnRecord = true,
             videoStabilization = VideoStabilizationMode.EIS,
+            favoriteLutIds = setOf("classic-film", "custom-cube-1"),
         )
         SettingsStore(folder.root).save(inspired)
         assertEquals(inspired, SettingsStore(folder.root).load())

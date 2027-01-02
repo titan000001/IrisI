@@ -312,17 +312,21 @@ class QuickReviewTest {
             OpticalZoomStop("4", "4.8×", 4.8f, 4f),
         )
         // Switching forward from ultrawide -> main -> tele
-        assertEquals(ZoomRoute.SwitchLens("2"), routeUnifiedZoom(stops, "3", 1.05f, hysteresis = 0.03f))
+        assertEquals(ZoomRoute.SwitchLens("2", 1.05f), routeUnifiedZoom(stops, "3", 1.05f, hysteresis = 0.03f))
         val stayWide = routeUnifiedZoom(stops, "3", 1.01f, hysteresis = 0.03f) as ZoomRoute.Digital
         assertEquals(1.01f / 0.6f, stayWide.factor, 0.001f)
-        assertEquals(ZoomRoute.SwitchLens("4"), routeUnifiedZoom(stops, "2", 5.0f, hysteresis = 0.03f))
+        assertEquals(ZoomRoute.SwitchLens("4", 5.0f / 4.8f), routeUnifiedZoom(stops, "2", 5.0f, hysteresis = 0.03f))
         val stayMain = routeUnifiedZoom(stops, "2", 4.85f, hysteresis = 0.03f) as ZoomRoute.Digital
         assertEquals(4.0f, stayMain.factor, 0.001f) // clamped to active digitalLimit=4f
-        // Switching backward from tele -> main -> ultrawide
-        assertEquals(ZoomRoute.SwitchLens("2"), routeUnifiedZoom(stops, "4", 4.6f, hysteresis = 0.03f))
+        // Switching backward from tele -> main -> ultrawide PRESERVES matching FOV!
+        val backToMain = routeUnifiedZoom(stops, "4", 4.6f, hysteresis = 0.03f) as ZoomRoute.SwitchLens
+        assertEquals("2", backToMain.key)
+        assertEquals(4.0f, backToMain.handoffLocalZoom, 0.001f) // clamped to 1x lens digitalLimit=4f (no snap to 1.0x!)
         val stayTele = routeUnifiedZoom(stops, "4", 4.75f, hysteresis = 0.03f) as ZoomRoute.Digital
         assertEquals(1.0f, stayTele.factor, 0.001f)
-        assertEquals(ZoomRoute.SwitchLens("3"), routeUnifiedZoom(stops, "2", 0.94f, hysteresis = 0.03f))
+        val backToWide = routeUnifiedZoom(stops, "2", 0.94f, hysteresis = 0.03f) as ZoomRoute.SwitchLens
+        assertEquals("3", backToWide.key)
+        assertEquals(0.94f / 0.6f, backToWide.handoffLocalZoom, 0.001f) // lands at ~1.57x on 0.6x lens!
         // Effective display zoom reflects active lens magnification
         assertEquals(0.6f, effectiveDisplayZoom(stops, "3", 1.0f), 0.001f)
         assertEquals(2.4f, effectiveDisplayZoom(stops, "2", 2.4f), 0.001f)
@@ -361,7 +365,10 @@ class QuickReviewTest {
         assertEquals("16:9", uhdOpt.ratioKey())
         assertEquals("16:9 · 4K", uhdOpt.pillLabel())
         assertTrue(openGateOpt.pillLabel().startsWith("Full 4:3"))
-        assertEquals("OG", openGateOpt.resolutionBadge())
+        assertEquals("3072p", openGateOpt.resolutionBadge())
+        assertEquals("1440p", openGateOpt.copy(size = Dimensions(1920, 1440)).resolutionBadge())
+        assertEquals("1080p", openGateOpt.copy(size = Dimensions(1440, 1080)).resolutionBadge())
+        assertEquals("720p", openGateOpt.copy(size = Dimensions(960, 720)).resolutionBadge())
         assertEquals("4K", uhdOpt.resolutionBadge())
         assertEquals("1836p", uhdOpt.copy(size = Dimensions(3264, 1836)).resolutionBadge())
         assertEquals("360p", uhdOpt.copy(size = Dimensions(640, 360)).resolutionBadge())

@@ -613,4 +613,42 @@ internal object IrisIcons {
             }
         }
     }
+
+    /** Star outline for unfavorited LUTs */
+    val StarOutline: ImageVector by lazy {
+        icon("IrisStarOutline") {
+            stroke(1.85f) {
+                moveTo(12f, 3.2f)
+                lineTo(14.7f, 8.7f)
+                lineTo(20.8f, 9.6f)
+                lineTo(16.4f, 13.9f)
+                lineTo(17.4f, 20f)
+                lineTo(12f, 17.1f)
+                lineTo(6.6f, 20f)
+                lineTo(7.6f, 13.9f)
+                lineTo(3.2f, 9.6f)
+                lineTo(9.3f, 8.7f)
+                close()
+            }
+        }
+    }
+
+    /** Filled star for favorited LUTs */
+    val StarFilled: ImageVector by lazy {
+        icon("IrisStarFilled") {
+            filled {
+                moveTo(12f, 3.2f)
+                lineTo(14.7f, 8.7f)
+                lineTo(20.8f, 9.6f)
+                lineTo(16.4f, 13.9f)
+                lineTo(17.4f, 20f)
+                lineTo(12f, 17.1f)
+                lineTo(6.6f, 20f)
+                lineTo(7.6f, 13.9f)
+                lineTo(3.2f, 9.6f)
+                lineTo(9.3f, 8.7f)
+                close()
+            }
+        }
+    }
 }

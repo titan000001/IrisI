@@ -128,7 +128,7 @@ class CameraSessionController(
             }
             CameraIntent.Stop -> engine.stop()
             CameraIntent.CancelSelfTimer -> Unit // Activity owns the pending shutter.
-            is CameraIntent.SwitchLens -> engine.select(intent.lensKey)
+            is CameraIntent.SwitchLens -> engine.select(intent.lensKey, intent.initialZoom)
             is CameraIntent.SetShowAllPhysicalLenses -> save(preferences.value.copy(allLenses = intent.show))
             is CameraIntent.SaveSettings -> if (!engine.state.value.busy) save(intent.value)
             is CameraIntent.SetTelemetryExpanded -> {
